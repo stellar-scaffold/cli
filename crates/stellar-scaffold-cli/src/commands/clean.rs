@@ -127,7 +127,7 @@ impl Cmd {
 
     fn git_tracked_entries(workspace_root: &Path, subdir: &str) -> Vec<String> {
         let output = Command::new("git")
-            .args(["ls-files", subdir])
+            .args(["-c", "core.quotePath=false", "ls-files", subdir])
             .current_dir(workspace_root)
             .output();
 
@@ -170,6 +170,18 @@ impl Cmd {
                 // Preserve .gitkeep regardless of git status
                 let filename = path.file_name().and_then(|n| n.to_str());
                 if filename == Some(".gitkeep") {
+                    continue;
+                }
+
+                // Recurse into directories holding git-tracked files instead of
+                // removing them wholesale
+                let dir_prefix = format!("{relative_str}/");
+                if path.is_dir()
+                    && git_tracked_entries
+                        .iter()
+                        .any(|tracked| tracked.starts_with(&dir_prefix))
+                {
+                    Self::clean_dir(workspace_root, &path, git_tracked_entries, printer)?;
                     continue;
                 }
 
