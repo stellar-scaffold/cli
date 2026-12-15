@@ -35,7 +35,10 @@ pub enum Error {
 
 impl Cmd {
     pub fn run(&self) -> Result<(), Error> {
-        let workspace = Workspace::discover(self.manifest_path.as_deref());
+        let workspace = Workspace::discover(
+            &std::env::current_dir().unwrap_or_default(),
+            self.manifest_path.as_deref(),
+        );
         // Contracts without an entry for this network are omitted rather than
         // reported; `config check --network` enforces that rule.
         let mut loaded = workspace.load(None);

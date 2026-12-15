@@ -2,37 +2,55 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{CONFIG_FILE, Loaded, SCHEMA_VERSION, VersionError, load, schema};
+use super::{CONFIG_FILE, Loaded, SCHEMA_VERSION, VersionError, load, project, schema};
 
-/// Where a project lives and which contract crates it has.
+/// Where a project lives, how it is configured, and which contract crates it
+/// has.
 pub struct Workspace {
     pub root: PathBuf,
-    /// `(package name, directory)` of every `cdylib` crate, or `None` if
-    /// cargo metadata could not be read.
+    /// How the project at `root` is configured, or why it isn't.
+    pub format: Result<Format, VersionError>,
+    /// `(package name, directory)` of every `cdylib` crate, or `None`
+    /// without a readable cargo workspace.
     pub crates: Option<Vec<(String, PathBuf)>>,
 }
 
 impl Workspace {
-    /// Locate the cargo workspace from `manifest_path` or the current
-    /// directory. Without cargo metadata, the manifest's directory (or the
-    /// current directory) is the root and crate checks are skipped.
-    pub fn discover(manifest_path: Option<&Path>) -> Self {
+    /// Locate the project from `start`, or from `manifest_path`'s directory
+    /// when given. The nearest config file marks the root, and its
+    /// `contracts-dir` is where the cargo workspace is looked for. Without a
+    /// config, the cargo workspace above `start` marks the root, then `start`
+    /// itself. Cargo is optional: without it, crate checks are skipped.
+    pub fn discover(start: &Path, manifest_path: Option<&Path>) -> Self {
+        let start = manifest_path.and_then(Path::parent).unwrap_or(start);
+        // A bare `Cargo.toml` has an empty parent, which `ancestors` can't walk
+        let start = std::path::absolute(start).unwrap_or_else(|_| start.to_path_buf());
+        let config_root = find_root(&start);
+
         let mut cmd = cargo_metadata::MetadataCommand::new();
-        cmd.no_deps();
+        // The config says where contracts live; a missing directory fails
+        // the spawn, leaving a frontend-only project without crates
+        let cargo_dir = config_root.as_ref().map_or_else(
+            || start.clone(),
+            |root| root.join(project(root).contracts_dir),
+        );
+        cmd.no_deps().current_dir(cargo_dir);
         if let Some(path) = manifest_path {
             cmd.manifest_path(path);
         }
-        let Ok(metadata) = cmd.exec() else {
-            let root = manifest_path
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_default();
-            return Self { root, crates: None };
-        };
+        let metadata = cmd.exec().ok();
+
+        let root = config_root
+            .or_else(|| {
+                metadata
+                    .as_ref()
+                    .map(|m| m.workspace_root.clone().into_std_path_buf())
+            })
+            .unwrap_or(start);
         Self {
-            crates: Some(cdylib_crates(&metadata)),
-            root: metadata.workspace_root.into_std_path_buf(),
+            format: Format::detect(&root),
+            crates: metadata.as_ref().map(cdylib_crates),
+            root,
         }
     }
 

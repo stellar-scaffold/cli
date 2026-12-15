@@ -212,10 +212,13 @@ impl Lint<'_> {
 
     fn crate_exists(&mut self, src: &Spanned<String>) {
         let Some(all) = self.env.crates else { return };
-        let contracts_dir = self.env.root.join(&self.project.contracts_dir);
+        // `contracts-dir` may climb out of the root with `..`, and cargo may
+        // report symlink-resolved paths; compare both sides canonicalized
+        let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let contracts_dir = canonical(&self.env.root.join(&self.project.contracts_dir));
         let crates: Vec<&str> = all
             .iter()
-            .filter(|(_, dir)| dir.starts_with(&contracts_dir))
+            .filter(|(_, dir)| canonical(dir).starts_with(&contracts_dir))
             .map(|(name, _)| name.as_str())
             .collect();
         if crates.iter().any(|c| source::same_crate(c, &src.value)) {

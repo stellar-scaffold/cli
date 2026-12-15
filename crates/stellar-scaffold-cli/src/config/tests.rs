@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use super::{
-    Code, Format, Loaded, VersionError, check_version, find_root, load, project, resolved_view,
+    Code, Format, Loaded, VersionError, Workspace, check_version, find_root, load, project,
+    resolved_view,
 };
 
 const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -429,4 +430,130 @@ fn format_rejects_v1_alone_and_missing_versions() {
         Format::detect(empty.path()),
         Err(VersionError::MissingVersion)
     ));
+}
+
+/// A one-crate cdylib package at `dir`, enough for `cargo metadata`.
+fn write_crate(dir: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n\
+             [lib]\ncrate-type = [\"cdylib\"]\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// A version 2 project at `dir` with a cargo workspace of one contract.
+fn write_contract_project(dir: &std::path::Path) {
+    std::fs::write(dir.join(super::CONFIG_FILE), "version: 2\n").unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"contracts/*\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    write_crate(&dir.join("contracts/counter"), "counter");
+}
+
+#[test]
+fn discover_frontend_only_project_has_no_crates() {
+    let dir = write_config("version: 2\n");
+    let ws = Workspace::discover(&dir.path().join("src"), None);
+    assert_eq!(ws.root, dir.path());
+    assert!(ws.crates.is_none());
+    assert!(matches!(ws.format, Ok(Format::V2)));
+}
+
+#[test]
+fn discover_from_a_contract_dir_finds_the_project_root() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_contract_project(dir.path());
+    let ws = Workspace::discover(&dir.path().join("contracts/counter"), None);
+    assert_eq!(ws.root, dir.path());
+    assert_eq!(ws.crates.unwrap().len(), 1);
+}
+
+#[test]
+fn discover_searches_from_the_manifest_path() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_contract_project(dir.path());
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let manifest = dir.path().join("contracts/counter/Cargo.toml");
+    let ws = Workspace::discover(elsewhere.path(), Some(&manifest));
+    assert_eq!(ws.root, dir.path());
+    assert_eq!(ws.crates.unwrap().len(), 1);
+}
+
+#[test]
+fn discover_config_in_a_subdir_of_a_cargo_workspace() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"contracts/*\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    write_crate(&dir.path().join("contracts/counter"), "counter");
+    let web = dir.path().join("apps/web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(
+        web.join(super::CONFIG_FILE),
+        "version: 2\nproject:\n  contracts-dir: ../../contracts\n",
+    )
+    .unwrap();
+    let ws = Workspace::discover(&web, None);
+    assert_eq!(ws.root, web);
+    assert_eq!(ws.crates.unwrap().len(), 1);
+}
+
+#[test]
+fn discover_falls_back_to_the_cargo_root_without_a_config() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_crate(dir.path(), "counter");
+    let ws = Workspace::discover(&dir.path().join("src"), None);
+    assert_eq!(ws.root, dir.path());
+    assert!(matches!(ws.format, Err(VersionError::MissingVersion)));
+}
+
+#[test]
+fn discover_finds_crates_through_contracts_dir_in_a_sibling_layout() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let rust = dir.path().join("rust");
+    std::fs::create_dir_all(&rust).unwrap();
+    std::fs::write(
+        rust.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"contracts/*\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    write_crate(&rust.join("contracts/counter"), "counter");
+    let web = dir.path().join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(
+        web.join(super::CONFIG_FILE),
+        "version: 2\nproject:\n  contracts-dir: ../rust/contracts\n\
+         networks:\n  local: { accounts: [me] }\n\
+         contracts:\n  counter:\n    type: workspace\n    source: counter\n    networks: { local: }\n",
+    )
+    .unwrap();
+
+    let ws = Workspace::discover(&web, None);
+    assert_eq!(ws.root, web);
+    assert_eq!(ws.crates.as_ref().unwrap().len(), 1);
+    // The crate check must see crates outside the root, through `..`
+    assert_eq!(codes(&ws.load(None)), vec![]);
+}
+
+#[test]
+fn discover_ignores_an_unrelated_cargo_workspace_above_a_frontend() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_contract_project(dir.path());
+    std::fs::remove_file(dir.path().join(super::CONFIG_FILE)).unwrap();
+    let web = dir.path().join("apps/web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join(super::CONFIG_FILE), "version: 2\n").unwrap();
+
+    let ws = Workspace::discover(&web, None);
+    assert_eq!(ws.root, web);
+    assert!(ws.crates.is_none());
 }

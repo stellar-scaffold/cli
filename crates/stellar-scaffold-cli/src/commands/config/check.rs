@@ -41,7 +41,10 @@ pub enum Error {
 impl Cmd {
     pub fn run(&self, global_args: &global::Args) -> Result<(), Error> {
         let printer = Print::new(global_args.quiet);
-        let workspace = Workspace::discover(self.manifest_path.as_deref());
+        let workspace = Workspace::discover(
+            &std::env::current_dir().unwrap_or_default(),
+            self.manifest_path.as_deref(),
+        );
         let loaded = workspace.load(self.network.as_deref());
 
         if self.json {
