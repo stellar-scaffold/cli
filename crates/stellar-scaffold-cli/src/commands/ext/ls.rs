@@ -3,7 +3,7 @@ use clap::Parser;
 use stellar_cli::print::Print;
 
 use crate::commands::build::clients::ScaffoldEnv;
-use crate::commands::build::env_toml;
+use crate::commands::build::{env_toml, v2};
 use crate::extension::{ExtensionListStatus, list};
 
 const H_NAME: &str = "NAME";
@@ -28,6 +28,8 @@ pub enum Error {
     Metadata(#[from] cargo_metadata::Error),
     #[error(transparent)]
     Env(#[from] env_toml::Error),
+    #[error(transparent)]
+    V2(#[from] v2::Error),
 }
 
 impl Cmd {
@@ -37,23 +39,37 @@ impl Cmd {
         let metadata = MetadataCommand::new().no_deps().exec()?;
         let workspace_root = metadata.workspace_root.as_std_path();
 
-        let Some(current_env) = env_toml::Environment::get(workspace_root, &self.env)? else {
-            printer.warnln(format!(
-                "No environments.toml found or no {:?} environment configured.",
-                self.env
-            ));
-            return Ok(());
+        let extensions = if v2::is_v2(workspace_root) {
+            let config = v2::validate(workspace_root, None, &printer)?;
+            let extensions = v2::extension_entries(&config);
+            if extensions.is_empty() {
+                printer.infoln(format!(
+                    "No extensions configured in {}.",
+                    crate::config::CONFIG_FILE
+                ));
+                return Ok(());
+            }
+            extensions
+        } else {
+            let Some(current_env) = env_toml::Environment::get(workspace_root, &self.env)? else {
+                printer.warnln(format!(
+                    "No environments.toml found or no {:?} environment configured.",
+                    self.env
+                ));
+                return Ok(());
+            };
+
+            if current_env.extensions.is_empty() {
+                printer.infoln(format!(
+                    "No extensions configured for the {:?} environment.",
+                    self.env
+                ));
+                return Ok(());
+            }
+            current_env.extensions
         };
 
-        if current_env.extensions.is_empty() {
-            printer.infoln(format!(
-                "No extensions configured for the {:?} environment.",
-                self.env
-            ));
-            return Ok(());
-        }
-
-        let entries = list(&current_env.extensions);
+        let entries = list(&extensions);
 
         // Compute column widths (at least as wide as the header label).
         let name_w = entries
