@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
+use clap::{CommandFactory, Parser};
+
 use super::{
-    Code, Format, Loaded, VersionError, Workspace, check_version, find_root, load, project,
-    resolved_view,
+    Code, Format, Loaded, VersionError, Workspace, WorkspaceArgs, check_version, find_root, load,
+    project, resolved_view,
 };
 
 const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -556,4 +558,81 @@ fn discover_ignores_an_unrelated_cargo_workspace_above_a_frontend() {
     let ws = Workspace::discover(&web, None);
     assert_eq!(ws.root, web);
     assert!(ws.crates.is_none());
+}
+
+#[test]
+fn at_uses_the_given_root_without_walking_up() {
+    let dir = write_config("version: 2\n");
+    let inner = dir.path().join("apps/web");
+    std::fs::create_dir_all(&inner).unwrap();
+    let ws = Workspace::at(&inner, None);
+    assert_eq!(ws.root, inner);
+    assert!(matches!(ws.format, Err(VersionError::MissingVersion)));
+}
+
+#[test]
+fn at_finds_crates_through_contracts_dir() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_contract_project(dir.path());
+    let ws = Workspace::at(dir.path(), None);
+    assert_eq!(ws.root, dir.path());
+    assert_eq!(ws.crates.unwrap().len(), 1);
+}
+
+/// A command with only the shared project flags.
+#[derive(Parser)]
+struct ProjectCmd {
+    #[command(flatten)]
+    workspace: WorkspaceArgs,
+}
+
+fn workspace_from(args: &[&str], start: &std::path::Path) -> Workspace {
+    let cmd =
+        ProjectCmd::try_parse_from(std::iter::once("cmd").chain(args.iter().copied())).unwrap();
+    cmd.workspace
+        .workspace(start, &stellar_cli::print::Print::new(true))
+}
+
+#[test]
+fn project_dir_is_relative_to_the_start_and_not_searched() {
+    let dir = write_config("version: 2\n");
+    let web = dir.path().join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    let ws = workspace_from(&["--project-dir", "web"], dir.path());
+    assert_eq!(ws.root, web);
+}
+
+#[test]
+fn without_project_dir_the_root_is_discovered() {
+    let dir = write_config("version: 2\n");
+    let nested = dir.path().join("src");
+    std::fs::create_dir_all(&nested).unwrap();
+    let ws = workspace_from(&[], &nested);
+    assert_eq!(ws.root, dir.path());
+}
+
+#[test]
+fn deprecated_manifest_path_still_works_but_is_hidden() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_contract_project(dir.path());
+    let elsewhere = tempfile::TempDir::new().unwrap();
+    let manifest = dir.path().join("Cargo.toml");
+    let ws = workspace_from(
+        &["--manifest-path", manifest.to_str().unwrap()],
+        elsewhere.path(),
+    );
+    assert_eq!(ws.root, dir.path());
+
+    let help = ProjectCmd::command().render_help().to_string();
+    assert!(help.contains("--project-dir"));
+    assert!(!help.contains("--manifest-path"));
+}
+
+#[test]
+fn relative_manifest_path_is_relative_to_the_start() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_contract_project(dir.path());
+    let ws = workspace_from(&["--manifest-path", "Cargo.toml"], dir.path());
+    assert_eq!(ws.root, dir.path());
+    assert_eq!(ws.crates.map(|c| c.len()), Some(1));
 }

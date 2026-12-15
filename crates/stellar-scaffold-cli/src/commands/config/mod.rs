@@ -34,7 +34,7 @@ impl Cmd {
     pub fn run(&self, global_args: &global::Args) -> Result<(), Error> {
         match &self.cmd {
             Command::Check(check) => check.run(global_args)?,
-            Command::Show(show) => show.run()?,
+            Command::Show(show) => show.run(global_args)?,
         }
         Ok(())
     }

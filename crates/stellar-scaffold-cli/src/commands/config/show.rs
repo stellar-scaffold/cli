@@ -1,11 +1,10 @@
 //! `stellar scaffold config show`: print the resolved config for one network.
 
-use std::path::PathBuf;
-
 use clap::Parser;
+use stellar_cli::{commands::global, print::Print};
 
 use crate::commands::build::v2;
-use crate::config::{self, NETWORK_ENV, Workspace};
+use crate::config::{self, NETWORK_ENV, WorkspaceArgs};
 
 #[derive(Parser, Debug, Clone)]
 pub struct Cmd {
@@ -14,9 +13,8 @@ pub struct Cmd {
     #[arg(long, env = NETWORK_ENV)]
     pub network: Option<String>,
 
-    /// Path to Cargo.toml
-    #[arg(long)]
-    pub manifest_path: Option<PathBuf>,
+    #[command(flatten)]
+    pub workspace: WorkspaceArgs,
 
     /// Print JSON instead of YAML
     #[arg(long)]
@@ -34,11 +32,11 @@ pub enum Error {
 }
 
 impl Cmd {
-    pub fn run(&self) -> Result<(), Error> {
-        let workspace = Workspace::discover(
-            &std::env::current_dir().unwrap_or_default(),
-            self.manifest_path.as_deref(),
-        );
+    pub fn run(&self, global_args: &global::Args) -> Result<(), Error> {
+        let printer = Print::new(global_args.quiet);
+        let workspace = self
+            .workspace
+            .workspace(&std::env::current_dir().unwrap_or_default(), &printer);
         // Contracts without an entry for this network are omitted rather than
         // reported; `config check --network` enforces that rule.
         let mut loaded = workspace.load(None);

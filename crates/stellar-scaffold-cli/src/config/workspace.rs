@@ -25,31 +25,31 @@ impl Workspace {
         let start = manifest_path.and_then(Path::parent).unwrap_or(start);
         // A bare `Cargo.toml` has an empty parent, which `ancestors` can't walk
         let start = std::path::absolute(start).unwrap_or_else(|_| start.to_path_buf());
-        let config_root = find_root(&start);
-
-        let mut cmd = cargo_metadata::MetadataCommand::new();
-        // The config says where contracts live; a missing directory fails
-        // the spawn, leaving a frontend-only project without crates
-        let cargo_dir = config_root.as_ref().map_or_else(
-            || start.clone(),
-            |root| root.join(project(root).contracts_dir),
-        );
-        cmd.no_deps().current_dir(cargo_dir);
-        if let Some(path) = manifest_path {
-            cmd.manifest_path(path);
+        if let Some(root) = find_root(&start) {
+            return Self::at(&root, manifest_path);
         }
-        let metadata = cmd.exec().ok();
+        let metadata = cargo_metadata(&start, manifest_path);
+        let root = metadata
+            .as_ref()
+            .map_or(start, |m| m.workspace_root.clone().into_std_path_buf());
+        Self::with_metadata(root, metadata.as_ref())
+    }
 
-        let root = config_root
-            .or_else(|| {
-                metadata
-                    .as_ref()
-                    .map(|m| m.workspace_root.clone().into_std_path_buf())
-            })
-            .unwrap_or(start);
+    /// The project rooted exactly at `root`, without searching above it. The
+    /// cargo workspace is looked for from its `contracts-dir`, or read from
+    /// `manifest_path` when given.
+    pub fn at(root: &Path, manifest_path: Option<&Path>) -> Self {
+        let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        // A missing contracts directory fails the spawn, leaving a
+        // frontend-only project without crates
+        let metadata = cargo_metadata(&root.join(project(&root).contracts_dir), manifest_path);
+        Self::with_metadata(root, metadata.as_ref())
+    }
+
+    fn with_metadata(root: PathBuf, metadata: Option<&cargo_metadata::Metadata>) -> Self {
         Self {
             format: Format::detect(&root),
-            crates: metadata.as_ref().map(cdylib_crates),
+            crates: metadata.map(cdylib_crates),
             root,
         }
     }
@@ -58,6 +58,50 @@ impl Workspace {
     pub fn load(&self, selected: Option<&str>) -> Loaded {
         load(&self.root, self.crates.as_deref(), selected)
     }
+}
+
+/// Flags every command that needs a project shares.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct WorkspaceArgs {
+    /// Project directory, holding scaffold.yml. Defaults to the nearest one at
+    /// or above the current directory
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
+
+    /// Deprecated: the cargo workspace is found from the project's
+    /// `contracts-dir`. Use --project-dir to choose the project
+    #[arg(long, hide = true)]
+    pub manifest_path: Option<PathBuf>,
+}
+
+impl WorkspaceArgs {
+    /// The workspace these flags select. Relative paths are resolved against
+    /// `start`, normally the current directory.
+    pub fn workspace(&self, start: &Path, printer: &stellar_cli::print::Print) -> Workspace {
+        if self.manifest_path.is_some() {
+            printer.warnln(
+                "--manifest-path is deprecated here: the cargo workspace is found from \
+                 the project's `contracts-dir`. Use --project-dir to choose the project.",
+            );
+        }
+        // cargo runs from `contracts-dir`, so a relative manifest would
+        // otherwise resolve against that instead
+        let manifest_path = self.manifest_path.as_ref().map(|p| start.join(p));
+        match &self.project_dir {
+            Some(dir) => Workspace::at(&start.join(dir), manifest_path.as_deref()),
+            None => Workspace::discover(start, manifest_path.as_deref()),
+        }
+    }
+}
+
+/// Cargo metadata for the workspace at or above `dir`, or `manifest_path`'s.
+fn cargo_metadata(dir: &Path, manifest_path: Option<&Path>) -> Option<cargo_metadata::Metadata> {
+    let mut cmd = cargo_metadata::MetadataCommand::new();
+    cmd.no_deps().current_dir(dir);
+    if let Some(path) = manifest_path {
+        cmd.manifest_path(path);
+    }
+    cmd.exec().ok()
 }
 
 /// Nearest directory at or above `start` holding a project config: a

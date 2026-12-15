@@ -234,13 +234,13 @@ stellar scaffold config show [options]
 - `--network <name>`: Also check that this network is declared under `networks:` (defaults to `STELLAR_NETWORK` if set)
 - `--strict`: Treat warnings as failures
 - `--json`: Print diagnostics as JSON (`[]` when clean)
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 
 `config show` prints the fully resolved config for one network, in YAML: `extends` applied, built-in defaults filled in, per-network contract overrides merged, and `${env.…}`/`${network.…}` substituted. `${account.…}` references are left as written.
 
 - `--network <name>`: Network to resolve (defaults to `STELLAR_NETWORK`, then `local`)
 - `--json`: Print JSON instead of YAML
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 
 ```bash
 $ stellar scaffold config check

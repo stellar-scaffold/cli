@@ -45,8 +45,8 @@ If one contract fails, the rest still resolve and export, then the build exits n
 
 | Command | Purpose | Key arguments |
 |---|---|---|
-| `config check` | Validate `scaffold.yml`; exit non-zero on errors | `--network <NAME>` (also check that it's declared), `--strict` (fail on warnings), `--json`, `--manifest-path` |
-| `config show` | Print the fully resolved config for one network | `--network <NAME>` (default `STELLAR_NETWORK`, then `local`), `--json` (else YAML), `--manifest-path` |
+| `config check` | Validate `scaffold.yml`; exit non-zero on errors | `--network <NAME>` (also check that it's declared), `--strict` (fail on warnings), `--json`, `--project-dir <DIR>` |
+| `config show` | Print the fully resolved config for one network | `--network <NAME>` (default `STELLAR_NETWORK`, then `local`), `--json` (else YAML), `--project-dir <DIR>` |
 | `doctor` | Check toolchain, project, and local network | `--json`, `--strict`, `--manifest-path`, `--env <ENV>` (legacy projects only) |
 | `ext ls` | List configured extensions and their hooks | `[ENV]` (legacy projects only) |
 

@@ -34,7 +34,8 @@ use std::path::{Path, PathBuf};
 pub use diagnostic::{Code, Diagnostic, Severity};
 pub use schema::Config;
 pub use workspace::{
-    Format, Workspace, cdylib_crates, check_version, declared_version, find_root, uses_env_toml,
+    Format, Workspace, WorkspaceArgs, cdylib_crates, check_version, declared_version, find_root,
+    uses_env_toml,
 };
 
 /// Name of the config file at the project root.
