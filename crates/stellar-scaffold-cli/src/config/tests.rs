@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use super::{Code, Loaded, VersionError, check_version, find_root, load, project, resolved_view};
+use super::{
+    Code, Format, Loaded, VersionError, check_version, find_root, load, project, resolved_view,
+};
 
 const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
@@ -392,4 +394,39 @@ fn find_root_recognizes_environments_toml_alone() {
 fn find_root_is_none_without_a_config() {
     let dir = tempfile::TempDir::new().unwrap();
     assert_eq!(find_root(dir.path()), None);
+}
+
+#[test]
+fn format_detects_v2_even_beside_environments_toml() {
+    let v2 = write_config("version: 2\n");
+    assert!(matches!(Format::detect(v2.path()), Ok(Format::V2)));
+    std::fs::write(v2.path().join("environments.toml"), "").unwrap();
+    assert!(matches!(Format::detect(v2.path()), Ok(Format::V2)));
+}
+
+#[test]
+fn format_detects_environments_toml_with_or_without_v1() {
+    let bare = tempfile::TempDir::new().unwrap();
+    std::fs::write(bare.path().join("environments.toml"), "").unwrap();
+    assert!(matches!(Format::detect(bare.path()), Ok(Format::EnvToml)));
+
+    let with_v1 = write_config("version: 1\n");
+    std::fs::write(with_v1.path().join("environments.toml"), "").unwrap();
+    assert!(matches!(
+        Format::detect(with_v1.path()),
+        Ok(Format::EnvToml)
+    ));
+}
+
+#[test]
+fn format_rejects_v1_alone_and_missing_versions() {
+    assert!(matches!(
+        Format::detect(write_config("version: 1\n").path()),
+        Err(VersionError::UnsupportedVersion { found: 1 })
+    ));
+    let empty = tempfile::TempDir::new().unwrap();
+    assert!(matches!(
+        Format::detect(empty.path()),
+        Err(VersionError::MissingVersion)
+    ));
 }

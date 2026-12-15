@@ -25,7 +25,7 @@ pub enum Error {
 
 /// Whether the project at `root` uses a version 2 `scaffold.yml`.
 pub fn is_v2(root: &Path) -> bool {
-    config::declared_version(root) == Some(u64::from(config::SCHEMA_VERSION))
+    matches!(config::Format::detect(root), Ok(config::Format::V2))
 }
 
 /// Set by stellar-cli to `use` when it filled [`config::NETWORK_ENV`] from

@@ -76,16 +76,33 @@ pub fn declared_version(root: &Path) -> Option<u64> {
     schema::declared_version(&source)
 }
 
+/// Which file configures a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// A version 2 `scaffold.yml`; wins over `environments.toml`.
+    V2,
+    /// The deprecated `environments.toml`, beside an optional version 1
+    /// `scaffold.yml` that only sets directories.
+    EnvToml,
+}
+
+impl Format {
+    /// Detect the format at `root`, or why no supported format applies.
+    pub fn detect(root: &Path) -> Result<Self, VersionError> {
+        match declared_version(root) {
+            Some(v) if v == u64::from(SCHEMA_VERSION) => Ok(Self::V2),
+            _ if uses_env_toml(root) => Ok(Self::EnvToml),
+            None => Err(VersionError::MissingVersion),
+            Some(found) => Err(VersionError::UnsupportedVersion { found }),
+        }
+    }
+}
+
 /// Check that `scaffold.yml` in `root` declares [`SCHEMA_VERSION`]. A project
 /// configured by the deprecated `environments.toml` passes whatever its
 /// `scaffold.yml` says, or without one.
 pub fn check_version(root: &Path) -> Result<(), VersionError> {
-    match declared_version(root) {
-        Some(v) if v == u64::from(SCHEMA_VERSION) => Ok(()),
-        _ if uses_env_toml(root) => Ok(()),
-        None => Err(VersionError::MissingVersion),
-        Some(found) => Err(VersionError::UnsupportedVersion { found }),
-    }
+    Format::detect(root).map(|_| ())
 }
 
 /// Whether `root` has the deprecated `environments.toml`. A version 2
