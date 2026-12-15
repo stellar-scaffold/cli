@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{Code, Loaded, VersionError, check_version, load, project, resolved_view};
+use super::{Code, Loaded, VersionError, check_version, find_root, load, project, resolved_view};
 
 const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
@@ -361,4 +361,35 @@ fn project_reads_version_1_dirs_beside_environments_toml() {
     let v2 = write_config("version: 2\nproject:\n  clients-dir: v2/clients\n");
     std::fs::write(v2.path().join("environments.toml"), "").unwrap();
     assert_eq!(project(v2.path()).clients_dir, PathBuf::from("v2/clients"));
+}
+
+#[test]
+fn find_root_walks_up_to_the_nearest_config() {
+    let dir = write_config("version: 2\n");
+    let nested = dir.path().join("contracts/foo/src");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert_eq!(find_root(&nested), Some(dir.path().to_path_buf()));
+    assert_eq!(find_root(dir.path()), Some(dir.path().to_path_buf()));
+}
+
+#[test]
+fn find_root_prefers_the_nearest_of_nested_configs() {
+    let outer = write_config("version: 2\n");
+    let web = outer.path().join("apps/web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join(super::CONFIG_FILE), "version: 2\n").unwrap();
+    assert_eq!(find_root(&web.join("src")), Some(web));
+}
+
+#[test]
+fn find_root_recognizes_environments_toml_alone() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("environments.toml"), "").unwrap();
+    assert_eq!(find_root(dir.path()), Some(dir.path().to_path_buf()));
+}
+
+#[test]
+fn find_root_is_none_without_a_config() {
+    let dir = tempfile::TempDir::new().unwrap();
+    assert_eq!(find_root(dir.path()), None);
 }

@@ -42,6 +42,17 @@ impl Workspace {
     }
 }
 
+/// Nearest directory at or above `start` holding a project config: a
+/// `scaffold.yml` of any version, or the deprecated `environments.toml` alone.
+/// `start` should be absolute; a relative path stops walking at its first
+/// component.
+pub fn find_root(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| dir.join(CONFIG_FILE).is_file() || uses_env_toml(dir))
+        .map(Path::to_path_buf)
+}
+
 /// `(package name, directory)` of every `cdylib` crate in the workspace.
 pub fn cdylib_crates(metadata: &cargo_metadata::Metadata) -> Vec<(String, PathBuf)> {
     metadata
