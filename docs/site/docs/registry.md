@@ -338,7 +338,7 @@ Like a contract name, an account name has an owner, who can rename it, point it 
 You can't put a name on someone else's address without their agreement. Registering a name for an address (and renaming it, or pointing a name at a new address) needs that address's consent, given one of two ways:
 
 1. **It signs the transaction.** This is implied when the address is the one submitting it, e.g. naming your own account.
-2. **It preauthorized the name beforehand** with `account preauthorize`, for a specific name _and_ owner. A preauthorization is single-use, expires after about 180 days on Mainnet, can be withdrawn with `account revoke-preauth`, and doesn't reserve the name: registration is still first come, first served.
+2. **It preauthorized the name beforehand** with `account preauthorize`, for a specific name _and_ owner. A preauthorization is single-use, expires after about 7 days, can be withdrawn with `account revoke-preauth`, and doesn't reserve the name: registration is still first come, first served.
 
 The CLI can't sign for a smart account. A smart account has to preauthorize from its own wallet, by calling the Registry's `preauthorize_account` function.
 
