@@ -49,8 +49,14 @@ impl Check for Rustc {
         };
 
         // The channel can be a name like "stable" rather than a version, in
-        // which case there is nothing to compare against.
-        if required == installed || !required.starts_with(|c: char| c.is_ascii_digit()) {
+        // which case there is nothing to compare against. A two-part version
+        // like "1.93" means the latest 1.93.x, so any patch release matches.
+        if required == installed
+            || installed
+                .strip_prefix(required.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+            || !required.starts_with(|c: char| c.is_ascii_digit())
+        {
             Diagnosis::ok(
                 self.name(),
                 Category::Toolchain,
