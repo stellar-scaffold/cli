@@ -346,7 +346,8 @@ impl<'de> Deserialize<'de> for Value {
 fn restore_ints(value: &mut Spanned<Value>, source: &str) {
     match &mut value.value {
         Value::Float(_) => {
-            let loc = value.referenced.span();
+            // `defined` points at the scalar itself, even when reached via an alias or merge key.
+            let loc = value.defined.span();
             let raw = loc
                 .byte_offset()
                 .zip(loc.byte_len())
