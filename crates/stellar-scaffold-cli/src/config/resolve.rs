@@ -249,26 +249,27 @@ impl<'c> Resolver<'c> {
             );
             return None;
         }
-        if chain.len() > MAX_EXTENDS_DEPTH {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    Code::ExtendsChain,
-                    format!(
-                        "`extends` chain is deeper than {MAX_EXTENDS_DEPTH}: {} → {}",
-                        chain.join(" → "),
-                        parent.value
-                    ),
-                )
-                .at(span(parent)),
-            );
-            return None;
-        }
         if !self.config.networks.contains_key(&parent.value) {
             self.unknown_network(&parent.value, Some(span(parent)));
             return None;
         }
         let mut base = self.network_in_chain(&parent.value, chain)?;
         base.extends.insert(0, parent.value.clone());
+        // Checked on the resolved chain, not the traversal stack, so the
+        // result doesn't depend on which networks were already cached.
+        if base.extends.len() > MAX_EXTENDS_DEPTH {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    Code::ExtendsChain,
+                    format!(
+                        "`extends` chain is deeper than {MAX_EXTENDS_DEPTH}: {name} → {}",
+                        base.extends.join(" → ")
+                    ),
+                )
+                .at(span(parent)),
+            );
+            return None;
+        }
         Some(base)
     }
 
