@@ -70,7 +70,7 @@ fn canonicalize_path(path: &Path) -> PathBuf {
 pub struct Watcher {
     env_toml_dir: Arc<PathBuf>,
     packages: Arc<Vec<PathBuf>>,
-    ignores: Arc<Gitignore>,
+    ignores: Arc<Vec<Gitignore>>,
 }
 
 impl Watcher {
@@ -79,12 +79,19 @@ impl Watcher {
         let packages: Arc<Vec<PathBuf>> =
             Arc::new(packages.iter().map(|p| canonicalize_path(p)).collect());
 
-        let mut builder = GitignoreBuilder::new(&*env_toml_dir);
-        for package in packages.iter() {
-            builder.add(package);
-        }
-
-        let ignores = Arc::new(builder.build().expect("Failed to build GitIgnore"));
+        // `GitignoreBuilder::add` expects a gitignore file, not a directory.
+        // Build one matcher per directory so that each file's patterns are
+        // anchored to the directory that contains it.
+        let ignores = Arc::new(
+            std::iter::once(&*env_toml_dir)
+                .chain(packages.iter())
+                .map(|dir| {
+                    let mut builder = GitignoreBuilder::new(dir);
+                    builder.add(dir.join(".gitignore"));
+                    builder.build().expect("Failed to build GitIgnore")
+                })
+                .collect(),
+        );
 
         Self {
             env_toml_dir,
@@ -95,7 +102,15 @@ impl Watcher {
 
     pub fn is_watched(&self, path: &Path) -> bool {
         let path = canonicalize_path(path);
-        !self.ignores.matched(&path, path.is_dir()).is_ignore()
+        // Later (more specific) gitignores take precedence over the root one.
+        !self
+            .ignores
+            .iter()
+            .rev()
+            .filter(|ignores| path.starts_with(ignores.path()))
+            .map(|ignores| ignores.matched_path_or_any_parents(&path, path.is_dir()))
+            .find(|m| !m.is_none())
+            .is_some_and(|m| m.is_ignore())
     }
 
     pub fn is_env_toml(&self, path: &Path) -> bool {
