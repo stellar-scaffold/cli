@@ -123,7 +123,7 @@ impl Cmd {
         if example_name.starts_with(OZ_PREFIX) {
             let (_, example_name) = example_name.split_at(3);
             let dest_path = self.output_dir(example_name);
-            Self::generate_oz_example(
+            self.generate_oz_example(
                 example_name,
                 &examples_info.oz_examples_path,
                 &examples_info.oz_version_tag,
@@ -146,6 +146,7 @@ impl Cmd {
     }
 
     fn generate_oz_example(
+        &self,
         example_name: &str,
         repo_cache_path: &Path,
         tag_name: &str,
@@ -157,6 +158,17 @@ impl Cmd {
         let example_source_path = repo_cache_path.join(format!("examples/{example_name}"));
         if !example_source_path.exists() {
             return Err(Error::OzExampleNotFound(example_name.to_string()));
+        }
+        if dest_path.exists() {
+            if self.force {
+                printer.warnln(format!(
+                    "Overwriting existing directory {}...",
+                    dest_path.display()
+                ));
+                fs::remove_dir_all(dest_path)?;
+            } else {
+                return Err(Error::PathExists(dest_path.to_owned()));
+            }
         }
 
         // Create destination and copy example contents
