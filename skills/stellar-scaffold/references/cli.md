@@ -26,7 +26,7 @@ Network selection, wherever a command takes `--network`: the flag, else `STELLAR
 |---|---|---|
 | `build` | Compile every `cdylib` crate in dependency order, resolve each contract dependency for the network, and generate clients | `--network <NAME>`, `--compile-only`, `--package <NAME>`, `--manifest-path <PATH>`, `--profile <NAME>` (default `release`), `--out-dir <DIR>`, `--features`, `--all-features`, `--no-default-features`, `--locked`, `--optimize[=false]`, `--meta <KEY=VALUE>`, `--list/--ls`, `--print-commands-only` |
 | `watch` | `build`, then rebuild on any change to a contract or `scaffold.yml` (redeploying only on networks that allow it, normally `local`) | Same as `build`. The project's `npm run dev` runs `stellar scaffold watch` |
-| `clean` | Remove Scaffold-generated artifacts | `--manifest-path <PATH>` |
+| `clean` | Remove Scaffold-generated artifacts | `--project-dir <DIR>` |
 
 `build` is the default way to compile, even when you only want Wasm: it builds crates in dependency order, which `stellar contract build` does not. The selected network also matters at compile time, because contracts that use `stellar_registry::import_contract!` compile to different Wasm per network.
 

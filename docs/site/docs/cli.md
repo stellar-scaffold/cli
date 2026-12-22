@@ -122,7 +122,7 @@ stellar scaffold clean [options]
 
 Options:
 
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 
 Clean removes:
 

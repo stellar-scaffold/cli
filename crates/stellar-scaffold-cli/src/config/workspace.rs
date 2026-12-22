@@ -13,6 +13,9 @@ pub struct Workspace {
     /// `(package name, directory)` of every `cdylib` crate, or `None`
     /// without a readable cargo workspace.
     pub crates: Option<Vec<(String, PathBuf)>>,
+    /// Cargo's target directory, or `None` without a readable cargo
+    /// workspace.
+    pub target_dir: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -36,13 +39,19 @@ impl Workspace {
     }
 
     /// The project rooted exactly at `root`, without searching above it. The
-    /// cargo workspace is looked for from its `contracts-dir`, or read from
-    /// `manifest_path` when given.
+    /// cargo workspace is looked for from its config's `contracts-dir`, from
+    /// `root` itself without a config, or read from `manifest_path` when
+    /// given.
     pub fn at(root: &Path, manifest_path: Option<&Path>) -> Self {
         let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
         // A missing contracts directory fails the spawn, leaving a
         // frontend-only project without crates
-        let metadata = cargo_metadata(&root.join(project(&root).contracts_dir), manifest_path);
+        let cargo_dir = if has_config(&root) {
+            root.join(project(&root).contracts_dir)
+        } else {
+            root.clone()
+        };
+        let metadata = cargo_metadata(&cargo_dir, manifest_path);
         Self::with_metadata(root, metadata.as_ref())
     }
 
@@ -50,6 +59,7 @@ impl Workspace {
         Self {
             format: Format::detect(&root),
             crates: metadata.map(cdylib_crates),
+            target_dir: metadata.map(|m| m.target_directory.clone().into_std_path_buf()),
             root,
         }
     }
@@ -111,8 +121,14 @@ fn cargo_metadata(dir: &Path, manifest_path: Option<&Path>) -> Option<cargo_meta
 pub fn find_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|dir| dir.join(CONFIG_FILE).is_file() || uses_env_toml(dir))
+        .find(|dir| has_config(dir))
         .map(Path::to_path_buf)
+}
+
+/// Whether `dir` holds a project config: a `scaffold.yml` of any version, or
+/// the deprecated `environments.toml`.
+fn has_config(dir: &Path) -> bool {
+    dir.join(CONFIG_FILE).is_file() || uses_env_toml(dir)
 }
 
 /// `(package name, directory)` of every `cdylib` crate in the workspace.

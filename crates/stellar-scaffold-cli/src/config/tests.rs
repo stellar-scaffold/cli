@@ -636,3 +636,19 @@ fn relative_manifest_path_is_relative_to_the_start() {
     assert_eq!(ws.root, dir.path());
     assert_eq!(ws.crates.map(|c| c.len()), Some(1));
 }
+
+#[test]
+fn at_without_a_config_reads_cargo_from_the_root() {
+    let dir = tempfile::TempDir::new().unwrap();
+    write_crate(dir.path(), "counter");
+    let ws = Workspace::at(dir.path(), None);
+    assert_eq!(ws.crates.map(|c| c.len()), Some(1));
+    assert_eq!(ws.target_dir, Some(dir.path().join("target")));
+}
+
+#[test]
+fn frontend_only_workspace_has_no_target_dir() {
+    let dir = write_config("version: 2\n");
+    let ws = Workspace::at(dir.path(), None);
+    assert_eq!(ws.target_dir, None);
+}
