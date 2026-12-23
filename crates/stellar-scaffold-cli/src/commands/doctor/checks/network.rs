@@ -8,10 +8,10 @@ use crate::config::CONFIG_FILE;
 /// network checks don't apply. A version 2 project is checked for all of its
 /// local networks, not just the one it's currently building for.
 fn local_networks(ctx: &Context<'_>) -> Result<Vec<LocalNetwork>, String> {
-    if ctx.workspace_root.is_none() {
+    if ctx.workspace.is_none() {
         return Err("not in a project".into());
     }
-    if let Some(loaded) = &ctx.config {
+    if let Some(loaded) = ctx.config() {
         let Some(config) = &loaded.config else {
             return Err(format!("{CONFIG_FILE} could not be read"));
         };
@@ -158,21 +158,19 @@ mod tests {
     use super::*;
     use crate::commands::build::clients::ScaffoldEnv;
     use crate::commands::build::env_toml;
-    use crate::commands::doctor::diagnosis::{NO_COMMANDS, Severity};
+    use crate::commands::doctor::diagnosis::{NO_COMMANDS, Severity, test_workspace};
     use std::path::Path;
     use stellar_cli::print::Print;
 
     fn context<'a>(root: Option<&'a Path>, printer: &'a Print) -> Context<'a> {
         Context {
-            workspace_root: root,
+            workspace: root.map(|root| test_workspace(root, &[])),
             commands: &*NO_COMMANDS,
             env: ScaffoldEnv::Development,
             environment: root.map_or_else(
                 || Ok(None),
                 |root| env_toml::Environment::get(root, &ScaffoldEnv::Development),
             ),
-            package_names: Vec::new(),
-            config: None,
             printer,
         }
     }
@@ -223,10 +221,7 @@ mod tests {
     /// A context for a version 2 project with `yaml` as its scaffold.yml.
     fn v2_context<'a>(root: &'a Path, yaml: &str, printer: &'a Print) -> Context<'a> {
         std::fs::write(root.join(CONFIG_FILE), yaml).unwrap();
-        Context {
-            config: Some(crate::config::load(root, Some(&[]), None)),
-            ..context(Some(root), printer)
-        }
+        context(Some(root), printer)
     }
 
     #[test]

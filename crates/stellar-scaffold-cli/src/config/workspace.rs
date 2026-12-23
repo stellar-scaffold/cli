@@ -68,13 +68,28 @@ impl Workspace {
         project: schema::Project,
         metadata: Option<&cargo_metadata::Metadata>,
     ) -> Self {
-        let crates = metadata.map(cdylib_crates);
+        Self::new(
+            root,
+            project,
+            metadata.map(cdylib_crates),
+            metadata.map(|m| m.target_directory.clone().into_std_path_buf()),
+        )
+    }
+
+    /// A workspace from parts already found, without running cargo: detects
+    /// the config format at `root` and loads `scaffold.yml` against `crates`.
+    pub fn new(
+        root: PathBuf,
+        project: schema::Project,
+        crates: Option<Vec<(String, PathBuf)>>,
+        target_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             project,
             format: Format::detect(&root),
             loaded: load(&root, crates.as_deref(), None),
             crates,
-            target_dir: metadata.map(|m| m.target_directory.clone().into_std_path_buf()),
+            target_dir,
             root,
         }
     }

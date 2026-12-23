@@ -3,6 +3,7 @@ use stellar_cli::print::Print;
 
 use crate::commands::build::clients::ScaffoldEnv;
 use crate::commands::build::env_toml;
+use crate::config::{Format, Loaded, Workspace};
 
 /// Outcome of a single diagnostic. `Skipped` means the check did not apply
 /// here (e.g. network isn't running locally), not that it passed.
@@ -161,17 +162,33 @@ impl CommandRunner for FakeCommands {
     }
 }
 
+/// A workspace at `root` whose cargo workspace holds `crates`, built without
+/// running cargo. Write the project's files first: its config is loaded here.
+#[cfg(test)]
+pub fn test_workspace(root: &Path, crates: &[&str]) -> Workspace {
+    let crates = crates
+        .iter()
+        .map(|name| ((*name).to_string(), root.join(name)))
+        .collect();
+    Workspace::new(
+        root.to_path_buf(),
+        crate::config::project(root),
+        Some(crates),
+        None,
+    )
+}
+
 /// Shared fake for tests whose checks never shell out.
 #[cfg(test)]
 pub static NO_COMMANDS: std::sync::LazyLock<FakeCommands> =
     std::sync::LazyLock::new(FakeCommands::new);
 
 /// Everything the checks read, resolved once before running so we don't need to
-/// re-read/parse mid checks. `workspace_root` is `None` when `doctor` is called
+/// re-read/parse mid checks. `workspace` is `None` when `doctor` is called
 /// outside any project, with neither a config nor a cargo workspace (i.e. only
 /// checking toolchain), so project and network checks report `Skipped`.
 pub struct Context<'a> {
-    pub workspace_root: Option<&'a Path>,
+    pub workspace: Option<Workspace>,
     /// How checks shell out, injected so they are testable without the real
     /// binaries on PATH.
     pub commands: &'a dyn CommandRunner,
@@ -179,16 +196,34 @@ pub struct Context<'a> {
     /// Parse outcome of `environments.toml`. `Ok(None)` means the file is
     /// absent; the error is kept so a check can report a malformed file.
     pub environment: Result<Option<env_toml::Environment>, env_toml::Error>,
-    /// Contract (`cdylib`) crate names in the workspace, for validating
-    /// contract keys.
-    pub package_names: Vec<String>,
-    /// Load outcome of a version 2 `scaffold.yml`. `None` outside a
-    /// project, or when the file is absent or declares another version.
-    pub config: Option<crate::config::Loaded>,
     pub printer: &'a Print,
 }
 
 impl Context<'_> {
+    /// The project root, or `None` outside any project.
+    pub fn root(&self) -> Option<&Path> {
+        self.workspace.as_ref().map(|w| w.root.as_path())
+    }
+
+    /// The loaded `scaffold.yml` of a version 2 project. `None` outside a
+    /// project, or when the file is absent or declares another version.
+    pub fn config(&self) -> Option<&Loaded> {
+        self.workspace
+            .as_ref()
+            .filter(|w| matches!(w.format, Ok(Format::V2)))
+            .map(|w| &w.loaded)
+    }
+
+    /// Contract (`cdylib`) crate names in the workspace, for validating
+    /// contract keys. Empty without a readable cargo workspace.
+    pub fn crate_names(&self) -> Vec<String> {
+        self.workspace
+            .iter()
+            .flat_map(|w| w.crates.iter().flatten())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The parsed environment, or `None` if absent or malformed.
     pub fn environment(&self) -> Option<&env_toml::Environment> {
         self.environment.as_ref().ok().and_then(Option::as_ref)
@@ -202,4 +237,35 @@ pub trait Check: Send + Sync {
     fn category(&self) -> Category;
     /// A check yields several results
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::CONFIG_FILE;
+
+    fn context_at<'a>(root: &Path, printer: &'a Print) -> Context<'a> {
+        Context {
+            workspace: Some(test_workspace(root, &["counter"])),
+            commands: &*NO_COMMANDS,
+            env: ScaffoldEnv::Development,
+            environment: Ok(None),
+            printer,
+        }
+    }
+
+    #[test]
+    fn context_reads_the_project_from_its_workspace() {
+        let printer = Print::new(true);
+        let v2 = tempfile::TempDir::new().unwrap();
+        std::fs::write(v2.path().join(CONFIG_FILE), "version: 2\n").unwrap();
+        let ctx = context_at(v2.path(), &printer);
+        assert_eq!(ctx.root(), Some(v2.path()));
+        assert!(ctx.config().is_some());
+        assert_eq!(ctx.crate_names(), vec!["counter".to_string()]);
+
+        let legacy = tempfile::TempDir::new().unwrap();
+        std::fs::write(legacy.path().join(env_toml::ENV_FILE), "").unwrap();
+        assert!(context_at(legacy.path(), &printer).config().is_none());
+    }
 }

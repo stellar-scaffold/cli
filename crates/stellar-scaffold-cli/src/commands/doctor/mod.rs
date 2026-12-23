@@ -13,7 +13,7 @@ use stellar_cli::{commands::global, print::Print};
 
 use crate::commands::build::clients::ScaffoldEnv;
 use crate::commands::build::env_toml;
-use crate::config::{self, WorkspaceArgs};
+use crate::config::WorkspaceArgs;
 use diagnosis::{Context, Severity, SystemCommands};
 
 #[derive(Parser, Debug, Clone)]
@@ -56,33 +56,18 @@ impl Cmd {
             .workspace(&std::env::current_dir().unwrap_or_default(), &printer);
         // Outside any project isn't fatal: toolchain checks still apply, and
         // the rest report Skipped.
-        let workspace_root = workspace.is_project().then_some(workspace.root.as_path());
+        let workspace = workspace.is_project().then_some(workspace);
 
-        let environment = workspace_root.map_or_else(
+        let environment = workspace.as_ref().map_or_else(
             || Ok(None),
-            |root| env_toml::Environment::get(root, &self.env),
+            |w| env_toml::Environment::get(&w.root, &self.env),
         );
 
-        let package_names = workspace
-            .crates
-            .iter()
-            .flatten()
-            .map(|(name, _)| name.clone())
-            .collect();
-
-        // Only version 2 files go through the new validator; version 1 is
-        // still checked by `ScaffoldYml`'s legacy path.
-        let config = workspace_root
-            .filter(|_| matches!(workspace.format, Ok(config::Format::V2)))
-            .map(|_| workspace.loaded);
-
         let ctx = Context {
-            workspace_root,
+            workspace,
             commands: &SystemCommands,
             env: self.env,
             environment,
-            package_names,
-            config,
             printer: &printer,
         };
 
