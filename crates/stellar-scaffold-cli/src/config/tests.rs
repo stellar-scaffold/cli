@@ -292,6 +292,25 @@ fn missing_file_is_a_single_error() {
     assert_eq!(codes(&loaded), vec![Code::SchemaVersion]);
 }
 
+#[test]
+fn without_cargo_only_workspace_contracts_warn() {
+    let unavailable = |yaml: &str| {
+        let dir = write_config(yaml);
+        codes(&load(dir.path(), None, None)).contains(&Code::WorkspaceUnavailable)
+    };
+    let head = "version: 2\nnetworks:\n  local: {}\ncontracts:\n";
+    assert!(!unavailable("version: 2\n"));
+    assert!(!unavailable(&format!(
+        "{head}  xlm:\n    type: asset\n    source: native\n"
+    )));
+    assert!(unavailable(&format!(
+        "{head}  c:\n    type: workspace\n    source: counter\n"
+    )));
+    assert!(unavailable(&format!(
+        "{head}  c:\n    networks:\n      local: {{ type: workspace, source: counter }}\n"
+    )));
+}
+
 fn write_config(yaml: &str) -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().unwrap();
     std::fs::write(dir.path().join(super::CONFIG_FILE), yaml).unwrap();

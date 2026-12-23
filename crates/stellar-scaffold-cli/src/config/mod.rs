@@ -107,8 +107,8 @@ impl Loaded {
 
 /// Load and validate `scaffold.yml` in `root`.
 ///
-/// `crates` enables the check that `workspace` sources name real crates.
-/// `selected` additionally requires every contract to have an entry for that
+/// `crates` enables the check that `workspace` sources name real crates;
+/// `None` warns only when some contract has `type: workspace`. `selected` additionally requires every contract to have an entry for that
 /// network.
 pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<&str>) -> Loaded {
     let path = root.join(CONFIG_FILE);
@@ -140,7 +140,7 @@ pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<
             return loaded;
         }
     };
-    if crates.is_none() {
+    if crates.is_none() && config.uses_workspace() {
         loaded.diagnostics.push(
             Diagnostic::warning(Code::WorkspaceUnavailable, "could not read the cargo workspace; skipped checking that `workspace` crates exist")
                 .help("check that cargo is installed and `project.contracts-dir` points inside a cargo workspace"),

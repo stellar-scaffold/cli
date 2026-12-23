@@ -122,12 +122,24 @@ fn config_diagnoses(name: &'static str, root: &Path, loaded: &config::Loaded) ->
         });
     }
     if let Some(config) = &loaded.config {
-        findings.push(dir_exists(
-            "contracts-dir",
-            root,
-            &config.project.contracts_dir,
-            "create it, or point project.contracts-dir at the right path",
-        ));
+        let contracts_dir = &config.project.contracts_dir;
+        // Only `workspace` contracts read `contracts-dir`
+        findings.push(
+            if config.uses_workspace() || root.join(contracts_dir).is_dir() {
+                dir_exists(
+                    "contracts-dir",
+                    root,
+                    contracts_dir,
+                    "create it, or point project.contracts-dir at the right path",
+                )
+            } else {
+                Diagnosis::skipped(
+                    "contracts-dir",
+                    Category::Project,
+                    "no `workspace` contracts use it",
+                )
+            },
+        );
         findings.push(dir_exists(
             "clients-dir",
             root,
@@ -518,6 +530,24 @@ mod tests {
             config: Some(config::load(root, Some(&[]), None)),
             ..context(Some(root), printer)
         }
+    }
+
+    #[tokio::test]
+    async fn scaffold_yml_v2_skips_a_missing_contracts_dir_nothing_uses() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let unused = "version: 2\nnetworks:\n  local: {}\n";
+        let used = "version: 2\nnetworks:\n  local: {}\ncontracts:\n  c:\n    type: workspace\n    source: counter\n";
+        let printer = Print::new(true);
+
+        let findings = ScaffoldYml
+            .run(&context_with_config(dir.path(), unused, &printer))
+            .await;
+        assert_eq!(severity_of(&findings, "contracts-dir"), Severity::Skipped);
+
+        let findings = ScaffoldYml
+            .run(&context_with_config(dir.path(), used, &printer))
+            .await;
+        assert_eq!(severity_of(&findings, "contracts-dir"), Severity::Warn);
     }
 
     #[tokio::test]

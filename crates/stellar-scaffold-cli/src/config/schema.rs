@@ -111,6 +111,24 @@ pub struct ContractSettings {
     pub networks: Option<Spanned<SpannedMap<ContractSettings>>>,
 }
 
+impl Config {
+    /// Whether any contract, on any network, has `type: workspace`: the only
+    /// type that needs `contracts-dir` and a cargo workspace.
+    pub fn uses_workspace(&self) -> bool {
+        self.contracts.iter().any(|(_, contract)| {
+            contract
+                .networks
+                .iter()
+                .flat_map(|n| n.value.iter().map(|(_, s)| s))
+                .chain(std::iter::once(contract))
+                .any(|s| {
+                    s.ty.as_ref()
+                        .is_some_and(|t| t.value == SourceType::Workspace)
+                })
+        })
+    }
+}
+
 impl ContractSettings {
     /// Keys that only make sense when Scaffold deploys the contract, with
     /// where each was written.
