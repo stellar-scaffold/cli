@@ -44,7 +44,7 @@ pub const CONFIG_FILE: &str = "scaffold.yml";
 /// Schema version this module reads.
 pub const SCHEMA_VERSION: u32 = 2;
 
-#[derive(thiserror::Error, Debug)]
+#[derive(thiserror::Error, Debug, Clone)]
 pub enum VersionError {
     #[error(
         "scaffold.yml is missing or has no 'version' field. \
