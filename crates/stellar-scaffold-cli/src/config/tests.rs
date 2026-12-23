@@ -347,6 +347,24 @@ fn check_version_accepts_any_environments_toml_project() {
 }
 
 #[test]
+fn workspace_reads_project_dirs_from_either_format() {
+    let custom = PathBuf::from("web/clients");
+    let v2 = write_config("version: 2\nproject:\n  clients-dir: web/clients\n");
+    assert_eq!(Workspace::at(v2.path(), None).project.clients_dir, custom);
+
+    let legacy = write_config("version: 1\nconfig:\n  clients_dir: web/clients\n");
+    std::fs::write(legacy.path().join("environments.toml"), "").unwrap();
+    assert_eq!(
+        Workspace::at(legacy.path(), None).project.clients_dir,
+        custom
+    );
+
+    let none = tempfile::TempDir::new().unwrap();
+    let ws = Workspace::discover(none.path(), None);
+    assert_eq!(ws.project.clients_dir, PathBuf::from("app-lib/clients"));
+}
+
+#[test]
 fn project_reads_version_2_and_defaults_otherwise() {
     let v2 =
         write_config("version: 2\nproject:\n  contracts-dir: rust\n  clients-dir: web/clients\n");

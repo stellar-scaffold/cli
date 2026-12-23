@@ -8,6 +8,9 @@ use super::{CONFIG_FILE, Loaded, SCHEMA_VERSION, VersionError, load, project, sc
 /// has.
 pub struct Workspace {
     pub root: PathBuf,
+    /// Project directories, from whichever file configures the project, or
+    /// the defaults without one.
+    pub project: schema::Project,
     /// How the project at `root` is configured, or why it isn't.
     pub format: Result<Format, VersionError>,
     /// `(package name, directory)` of every `cdylib` crate, or `None`
@@ -35,7 +38,7 @@ impl Workspace {
         let root = metadata
             .as_ref()
             .map_or(start, |m| m.workspace_root.clone().into_std_path_buf());
-        Self::with_metadata(root, metadata.as_ref())
+        Self::with_metadata(root, schema::Project::default(), metadata.as_ref())
     }
 
     /// The project rooted exactly at `root`, without searching above it. The
@@ -44,19 +47,25 @@ impl Workspace {
     /// given.
     pub fn at(root: &Path, manifest_path: Option<&Path>) -> Self {
         let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+        let project = project(&root);
         // A missing contracts directory fails the spawn, leaving a
         // frontend-only project without crates
         let cargo_dir = if has_config(&root) {
-            root.join(project(&root).contracts_dir)
+            root.join(&project.contracts_dir)
         } else {
             root.clone()
         };
         let metadata = cargo_metadata(&cargo_dir, manifest_path);
-        Self::with_metadata(root, metadata.as_ref())
+        Self::with_metadata(root, project, metadata.as_ref())
     }
 
-    fn with_metadata(root: PathBuf, metadata: Option<&cargo_metadata::Metadata>) -> Self {
+    fn with_metadata(
+        root: PathBuf,
+        project: schema::Project,
+        metadata: Option<&cargo_metadata::Metadata>,
+    ) -> Self {
         Self {
+            project,
             format: Format::detect(&root),
             crates: metadata.map(cdylib_crates),
             target_dir: metadata.map(|m| m.target_directory.clone().into_std_path_buf()),

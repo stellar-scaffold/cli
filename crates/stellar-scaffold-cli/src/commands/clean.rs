@@ -1,4 +1,4 @@
-use crate::config::{self, WorkspaceArgs, schema::Project};
+use crate::config::{WorkspaceArgs, schema::Project};
 use crate::state::{self, State};
 use clap::Parser;
 use std::{fs, io, path::Path, process::Command};
@@ -42,9 +42,8 @@ impl Cmd {
         }
 
         let workspace_root = workspace.root;
-        let project = config::project(&workspace_root);
 
-        Self::clean_clients(&workspace_root, &project, &printer)?;
+        Self::clean_clients(&workspace_root, &workspace.project, &printer)?;
 
         Self::clean_state(&workspace_root, &global_args.locator, &printer)?;
 
