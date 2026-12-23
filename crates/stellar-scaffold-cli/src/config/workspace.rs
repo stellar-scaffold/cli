@@ -22,6 +22,9 @@ pub struct Workspace {
     /// Cargo's target directory, or `None` without a readable cargo
     /// workspace.
     pub target_dir: Option<PathBuf>,
+    /// The cargo workspace found from [`Self::cargo_dir`], or cargo's reason
+    /// it couldn't be read.
+    pub metadata: Result<cargo_metadata::Metadata, String>,
     /// `scaffold.yml` loaded and validated against `crates`, without a
     /// selected network. Outside a version 2 project its diagnostics say why
     /// the file can't be used.
@@ -45,7 +48,20 @@ impl Workspace {
         let root = metadata
             .as_ref()
             .map_or(start, |m| m.workspace_root.clone().into_std_path_buf());
-        Self::with_metadata(root, schema::Project::default(), metadata.as_ref())
+        Self::with_metadata(root, schema::Project::default(), metadata)
+    }
+
+    /// The project from `project_dir` exactly, else discovered from `start`.
+    /// Relative paths are resolved against `start`, normally the current
+    /// directory.
+    pub fn locate(start: &Path, project_dir: Option<&Path>, manifest_path: Option<&Path>) -> Self {
+        // cargo runs from `contracts-dir`, so a relative manifest would
+        // otherwise resolve against that instead
+        let manifest_path = manifest_path.map(|p| start.join(p));
+        match project_dir {
+            Some(dir) => Self::at(&start.join(dir), manifest_path.as_deref()),
+            None => Self::discover(start, manifest_path.as_deref()),
+        }
     }
 
     /// The project rooted exactly at `root`, without searching above it. The
@@ -57,30 +73,27 @@ impl Workspace {
         let project = project(&root);
         // A missing contracts directory fails the spawn, leaving a
         // frontend-only project without crates
-        let cargo_dir = if has_config(&root) {
-            root.join(&project.contracts_dir)
-        } else {
-            root.clone()
-        };
-        let metadata = cargo_metadata(&cargo_dir, manifest_path);
-        Self::with_metadata(root, project, metadata.as_ref())
+        let metadata = cargo_metadata(&cargo_dir(&root, &project), manifest_path);
+        Self::with_metadata(root, project, metadata)
     }
 
     fn with_metadata(
         root: PathBuf,
         project: schema::Project,
-        metadata: Option<&cargo_metadata::Metadata>,
+        metadata: Result<cargo_metadata::Metadata, String>,
     ) -> Self {
-        Self::new(
-            root,
-            project,
-            metadata.map(cdylib_crates),
-            metadata.map(|m| m.target_directory.clone().into_std_path_buf()),
-        )
+        let found = metadata.as_ref().ok();
+        let crates = found.map(cdylib_crates);
+        let target_dir = found.map(|m| m.target_directory.clone().into_std_path_buf());
+        Self {
+            metadata,
+            ..Self::new(root, project, crates, target_dir)
+        }
     }
 
     /// A workspace from parts already found, without running cargo: detects
     /// the config format at `root` and loads `scaffold.yml` against `crates`.
+    /// It has no [`Self::metadata`].
     pub fn new(
         root: PathBuf,
         project: schema::Project,
@@ -93,8 +106,15 @@ impl Workspace {
             loaded: load(&root, crates.as_deref(), None),
             crates,
             target_dir,
+            metadata: Err("cargo was not run".to_string()),
             root,
         }
+    }
+
+    /// Where the cargo workspace is looked for: the config's `contracts-dir`,
+    /// or `root` itself without a config.
+    pub fn cargo_dir(&self) -> PathBuf {
+        cargo_dir(&self.root, &self.project)
     }
 
     /// Extensions the project runs, in order: `extensions:` in a version 2
@@ -113,6 +133,11 @@ impl Workspace {
                 .unwrap_or_default(),
             Err(_) => Vec::new(),
         })
+    }
+
+    /// Whether the project is configured by a version 2 `scaffold.yml`.
+    pub fn is_v2(&self) -> bool {
+        matches!(self.format, Ok(Format::V2))
     }
 
     /// Whether a project was found: `root` holds a config, or a cargo
@@ -146,24 +171,39 @@ impl WorkspaceArgs {
                  the project's `contracts-dir`. Use --project-dir to choose the project.",
             );
         }
-        // cargo runs from `contracts-dir`, so a relative manifest would
-        // otherwise resolve against that instead
-        let manifest_path = self.manifest_path.as_ref().map(|p| start.join(p));
-        match &self.project_dir {
-            Some(dir) => Workspace::at(&start.join(dir), manifest_path.as_deref()),
-            None => Workspace::discover(start, manifest_path.as_deref()),
-        }
+        Workspace::locate(
+            start,
+            self.project_dir.as_deref(),
+            self.manifest_path.as_deref(),
+        )
     }
 }
 
-/// Cargo metadata for the workspace at or above `dir`, or `manifest_path`'s.
-fn cargo_metadata(dir: &Path, manifest_path: Option<&Path>) -> Option<cargo_metadata::Metadata> {
+/// Cargo metadata for the workspace at or above `dir`, or `manifest_path`'s,
+/// or cargo's reason it couldn't be read.
+fn cargo_metadata(
+    dir: &Path,
+    manifest_path: Option<&Path>,
+) -> Result<cargo_metadata::Metadata, String> {
+    // Spawning in a missing directory reads as cargo itself being missing
+    if !dir.is_dir() {
+        return Err("the directory does not exist".to_string());
+    }
     let mut cmd = cargo_metadata::MetadataCommand::new();
     cmd.no_deps().current_dir(dir);
     if let Some(path) = manifest_path {
         cmd.manifest_path(path);
     }
-    cmd.exec().ok()
+    cmd.exec().map_err(|e| e.to_string())
+}
+
+/// See [`Workspace::cargo_dir`].
+fn cargo_dir(root: &Path, project: &schema::Project) -> PathBuf {
+    if has_config(root) {
+        root.join(&project.contracts_dir)
+    } else {
+        root.to_path_buf()
+    }
 }
 
 /// Nearest directory at or above `start` holding a project config: a

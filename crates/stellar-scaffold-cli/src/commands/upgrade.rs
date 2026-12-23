@@ -378,6 +378,7 @@ impl Cmd {
                 extensions: vec![],
                 compile_ctx: None,
             },
+            project_dir: Some(self.workspace_path.clone()),
             build: stellar_cli::commands::contract::build::Cmd {
                 manifest_path: None,
                 package: None,

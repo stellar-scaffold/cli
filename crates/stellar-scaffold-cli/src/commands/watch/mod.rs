@@ -46,8 +46,6 @@ pub enum Error {
     #[error("Failed to start docker container. {hint}", hint = super::DOCTOR_HINT)]
     DockerStart,
     #[error(transparent)]
-    Manifest(#[from] cargo_metadata::Error),
-    #[error(transparent)]
     SchemaVersion(#[from] crate::config::VersionError),
     #[error(transparent)]
     EngineConstraint(#[from] super::EngineConstraintError),
@@ -160,8 +158,9 @@ impl Cmd {
         let printer = Print::new(global_args.quiet);
         let (tx, mut rx) = mpsc::channel::<Message>(100);
         let rebuild_state = Arc::new(Mutex::new(false));
-        let metadata = &self.build_cmd.metadata()?;
-        let workspace_root = metadata.workspace_root.as_std_path();
+        let workspace = self.build_cmd.workspace(&env::current_dir()?)?;
+        let metadata = build::Command::cargo(&workspace)?;
+        let workspace_root = workspace.root.as_path();
 
         crate::config::check_version(workspace_root)?;
         super::check_engine_constraint(workspace_root)?;
@@ -171,7 +170,7 @@ impl Cmd {
         // build::Command::run(), which also resolves the network.
         let Some(inputs) = self
             .build_cmd
-            .inputs(workspace_root, metadata, &[], &printer, false)
+            .inputs(&workspace, &[], &printer, false)
             .await?
         else {
             return Ok(());

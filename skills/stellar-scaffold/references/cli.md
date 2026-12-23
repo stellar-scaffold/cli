@@ -24,7 +24,7 @@ Network selection, wherever a command takes `--network`: the flag, else `STELLAR
 
 | Command | Purpose | Key arguments |
 |---|---|---|
-| `build` | Compile every `cdylib` crate in dependency order, resolve each contract dependency for the network, and generate clients | `--network <NAME>`, `--compile-only`, `--package <NAME>`, `--manifest-path <PATH>`, `--profile <NAME>` (default `release`), `--out-dir <DIR>`, `--features`, `--all-features`, `--no-default-features`, `--locked`, `--optimize[=false]`, `--meta <KEY=VALUE>`, `--list/--ls`, `--print-commands-only` |
+| `build` | Compile every `cdylib` crate in dependency order, resolve each contract dependency for the network, and generate clients | `--network <NAME>`, `--compile-only`, `--package <NAME>`, `--project-dir <DIR>`, `--manifest-path <PATH>`, `--profile <NAME>` (default `release`), `--out-dir <DIR>`, `--features`, `--all-features`, `--no-default-features`, `--locked`, `--optimize[=false]`, `--meta <KEY=VALUE>`, `--list/--ls`, `--print-commands-only` |
 | `watch` | `build`, then rebuild on any change to a contract or `scaffold.yml` (redeploying only on networks that allow it, normally `local`) | Same as `build`. The project's `npm run dev` runs `stellar scaffold watch` |
 | `clean` | Remove Scaffold-generated artifacts | `--project-dir <DIR>` |
 

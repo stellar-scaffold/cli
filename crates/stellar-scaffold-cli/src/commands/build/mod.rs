@@ -1,14 +1,20 @@
 #![allow(clippy::struct_excessive_bools)]
 use crate::commands::build::Error::EmptyPackageName;
 use crate::commands::version;
+use crate::config::Workspace;
 use crate::extension;
 use cargo_metadata::camino::Utf8PathBuf;
-use cargo_metadata::{Metadata, MetadataCommand, Package};
+use cargo_metadata::{Metadata, Package};
 use clap::Parser;
 use clients::ScaffoldEnv;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::{fmt::Debug, io, path::Path, process::ExitStatus};
+use std::{
+    fmt::Debug,
+    io,
+    path::{Path, PathBuf},
+    process::ExitStatus,
+};
 use stellar_cli::commands::contract::build::Cmd;
 use stellar_cli::commands::{contract::build, global};
 use stellar_cli::print::Print;
@@ -42,14 +48,21 @@ pub struct Command {
     pub build_clients: bool,
     #[command(flatten)]
     pub build_clients_args: clients::ClientsArgs,
+    /// Project directory, holding scaffold.yml. Defaults to the nearest one
+    /// at or above the current directory. Contracts are built from the cargo
+    /// workspace at its `project.contracts-dir`
+    #[arg(long)]
+    pub project_dir: Option<PathBuf>,
     #[command(flatten)]
     pub build: build::Cmd,
 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
-    #[error(transparent)]
-    Metadata(#[from] cargo_metadata::Error),
+    #[error(
+        "no cargo workspace found in {dir}: {reason}\nCheck that `project.contracts-dir` in scaffold.yml points at the directory holding your contracts' Cargo.toml"
+    )]
+    NoCargoWorkspace { dir: PathBuf, reason: String },
     #[error(transparent)]
     EnvironmentsToml(#[from] env_toml::Error),
     #[error(transparent)]
@@ -118,12 +131,43 @@ impl Command {
         Ok(())
     }
 
+    /// The project to build, found from `start` (normally the current
+    /// directory) or `--project-dir`. Fails without a cargo workspace to
+    /// build.
+    pub fn workspace(&self, start: &Path) -> Result<Workspace, Error> {
+        let workspace = Workspace::locate(
+            start,
+            self.project_dir.as_deref(),
+            self.build.manifest_path.as_deref(),
+        );
+        Self::cargo(&workspace)?;
+        Ok(workspace)
+    }
+
+    /// The cargo workspace `workspace` builds from.
+    pub fn cargo(workspace: &Workspace) -> Result<&Metadata, Error> {
+        workspace
+            .metadata
+            .as_ref()
+            .map_err(|reason| Error::NoCargoWorkspace {
+                dir: workspace.cargo_dir(),
+                reason: reason.clone(),
+            })
+    }
+
     pub async fn run(&self, global_args: &global::Args) -> Result<(), Error> {
         let printer = Print::new(global_args.quiet);
-        let metadata = self.metadata()?;
-        let packages = self.list_packages(&metadata)?;
-        let workspace_root = metadata.workspace_root.as_std_path();
-        if !v2::is_v2(workspace_root) {
+        let workspace =
+            self.workspace(&std::env::current_dir().map_err(Error::GettingCurrentDir)?)?;
+        let metadata = Self::cargo(&workspace)?;
+        let packages = self.list_packages(metadata)?;
+        let workspace_root = workspace.root.as_path();
+        // Each contract builds from the discovered workspace, wherever it is
+        let manifest = metadata
+            .workspace_root
+            .join("Cargo.toml")
+            .into_std_path_buf();
+        if !workspace.is_v2() {
             self.start_development_container(workspace_root, &printer)
                 .await?;
         }
@@ -136,7 +180,7 @@ impl Command {
         }
 
         let target_dir = &metadata.target_directory;
-        let build_clients = self.builds_clients(workspace_root, &printer);
+        let build_clients = self.builds_clients(workspace.is_v2(), &printer);
 
         // Configuration for this build: a resolved plan for version 2
         // projects, otherwise the selected environments.toml environment.
@@ -145,13 +189,7 @@ impl Command {
             extensions,
             env_label,
         } = self
-            .inputs(
-                workspace_root,
-                &metadata,
-                &packages,
-                &printer,
-                build_clients,
-            )
+            .inputs(&workspace, &packages, &printer, build_clients)
             .await?
             .unwrap_or_else(|| self.empty_inputs());
         let extensions = extension::discover(&extensions, &printer);
@@ -185,7 +223,7 @@ impl Command {
         for p in &packages {
             // Resolve the command (and its non-Send error) before the await so the
             // rebuild future stays Send for `tokio::spawn` in `watch`.
-            let cmd = self.create_cmd(p, target_dir)?;
+            let cmd = self.create_cmd(p, target_dir, &manifest)?;
             cmd.run(global_args).await?;
         }
 
@@ -218,7 +256,7 @@ impl Command {
         if build_clients {
             let mut build_clients_args = self.build_clients_args.clone();
             // Pass through the workspace_root, out_dir, global_args, and printer
-            build_clients_args.workspace_root = Some(metadata.workspace_root.into_std_path_buf());
+            build_clients_args.workspace_root = Some(workspace.root.clone());
             build_clients_args.out_dir.clone_from(&self.build.out_dir);
             build_clients_args.global_args = Some(global_args.clone());
             build_clients_args.extensions = extensions;
@@ -237,8 +275,7 @@ impl Command {
     /// to generate for each network, so it always does; environments.toml
     /// projects still opt in with `--build-clients`, which a version 2
     /// project notes as redundant.
-    fn builds_clients(&self, workspace_root: &Path, printer: &Print) -> bool {
-        let is_v2 = v2::is_v2(workspace_root);
+    fn builds_clients(&self, is_v2: bool, printer: &Print) -> bool {
         if self.build_clients && is_v2 {
             printer.infoln(
                 "--build-clients is no longer needed: with a version 2 scaffold.yml, build generates clients by default. Skip with --compile-only",
@@ -288,21 +325,20 @@ impl Command {
     /// selected environment.
     pub async fn inputs(
         &self,
-        workspace_root: &Path,
-        metadata: &Metadata,
+        workspace: &Workspace,
         packages: &[Package],
         printer: &Print,
         resolve_network: bool,
     ) -> Result<Option<Inputs>, Error> {
-        if v2::is_v2(workspace_root) {
+        if workspace.is_v2() {
             let inputs = self
-                .v2_inputs(workspace_root, metadata, packages, printer, resolve_network)
+                .v2_inputs(workspace, packages, printer, resolve_network)
                 .await?;
             return Ok(Some(inputs));
         }
         let scaffold_env = self.scaffold_env();
         Ok(
-            env_toml::Environment::get(workspace_root, &scaffold_env)?.map(|env| Inputs {
+            env_toml::Environment::get(&workspace.root, &scaffold_env)?.map(|env| Inputs {
                 plan: None,
                 extensions: env.extensions,
                 env_label: scaffold_env.to_string(),
@@ -316,8 +352,7 @@ impl Command {
     /// no contract lists are named as not being deployed.
     async fn v2_inputs(
         &self,
-        workspace_root: &Path,
-        metadata: &Metadata,
+        workspace: &Workspace,
         packages: &[Package],
         printer: &Print,
         resolve_network: bool,
@@ -327,11 +362,12 @@ impl Command {
                 "STELLAR_SCAFFOLD_ENV is ignored with a version 2 scaffold.yml; use --network or STELLAR_NETWORK",
             );
         }
-        let crates = crate::config::cdylib_crates(metadata);
+        let workspace_root = workspace.root.as_path();
+        let crates = workspace.crates.as_deref();
         let network_flag = self.build_clients_args.network.as_deref();
         if !resolve_network {
             let (extensions, env_label) =
-                v2::hook_inputs(workspace_root, Some(&crates), network_flag, printer)?;
+                v2::hook_inputs(workspace_root, crates, network_flag, printer)?;
             return Ok(Inputs {
                 plan: None,
                 extensions,
@@ -341,7 +377,7 @@ impl Command {
 
         let (network, source) = v2::select_network(network_flag);
         printer.infoln(format!("Building for network {network:?} (from {source})"));
-        let plan = v2::plan(workspace_root, Some(&crates), &network, printer)?;
+        let plan = v2::plan(workspace_root, crates, &network, printer)?;
         let unlisted = v2::unlisted_crates(packages.iter().map(|p| p.name.as_str()), &plan);
         if !unlisted.is_empty() {
             printer.infoln(format!(
@@ -391,23 +427,16 @@ impl Command {
             .collect())
     }
 
-    pub(crate) fn metadata(&self) -> Result<Metadata, cargo_metadata::Error> {
-        let mut cmd = MetadataCommand::new();
-        cmd.no_deps();
-        // Set the manifest path if one is provided, otherwise rely on the cargo
-        // commands default behavior of finding the nearest Cargo.toml in the
-        // current directory, or the parent directories above it.
-        if let Some(manifest_path) = &self.build.manifest_path {
-            cmd.manifest_path(manifest_path);
-        }
-        // Do not configure features on the metadata command, because we are
-        // only collecting non-dependency metadata, features have no impact on
-        // the output.
-        cmd.exec()
-    }
-
-    fn create_cmd(&self, p: &Package, target_dir: &Utf8PathBuf) -> Result<Cmd, Error> {
+    /// The `stellar contract build` command for package `p`, built from the
+    /// workspace at `manifest` unless `--manifest-path` chose another.
+    fn create_cmd(
+        &self,
+        p: &Package,
+        target_dir: &Utf8PathBuf,
+        manifest: &Path,
+    ) -> Result<Cmd, Error> {
         let mut cmd = self.build.clone();
+        cmd.manifest_path = cmd.manifest_path.or_else(|| Some(manifest.to_path_buf()));
         cmd.out_dir = cmd.out_dir.or_else(|| {
             Some(stellar_build::deps::stellar_wasm_out_dir(
                 target_dir.as_std_path(),
@@ -520,7 +549,7 @@ fn builds_clients(compile_only: bool, flag: bool, is_v2: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, builds_clients};
+    use super::{Command, Error, builds_clients};
     use crate::commands::{Cmd, Root};
     use cargo_metadata::MetadataCommand;
     use clap::Parser;
@@ -599,7 +628,7 @@ crate-type = ["cdylib"]
             .unwrap();
         let command = Command::parse_from(["build"]);
         let cmd = command
-            .create_cmd(&metadata.packages[0], &metadata.target_directory)
+            .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
             .unwrap();
         let meta: std::collections::BTreeMap<_, _> = cmd.build_args.meta.into_iter().collect();
 
@@ -640,5 +669,80 @@ crate-type = ["cdylib"]
     fn compile_only_wins() {
         assert!(!builds_clients(true, true, true));
         assert!(!builds_clients(true, true, false));
+    }
+
+    /// A cargo workspace at `dir` with one `cdylib` crate, `counter`.
+    fn write_cargo_workspace(dir: &std::path::Path) {
+        let krate = dir.join("counter");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::write(krate.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"counter\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"counter\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+    }
+
+    /// A frontend at `web/` whose contracts live in a sibling `rust/` workspace.
+    fn write_split_project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        write_cargo_workspace(&dir.path().join("rust"));
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(
+            web.join("scaffold.yml"),
+            "version: 2\nproject:\n  contracts-dir: ../rust\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn build_finds_cargo_through_contracts_dir() {
+        let dir = write_split_project();
+        let command = Command::parse_from(["build", "--project-dir", "web"]);
+        let ws = command.workspace(dir.path()).unwrap();
+        assert_eq!(ws.root, dir.path().join("web"));
+        let metadata = ws.metadata.as_ref().unwrap();
+        assert_eq!(metadata.workspace_root, dir.path().join("rust"));
+    }
+
+    #[test]
+    fn build_without_cargo_reports_why() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scaffold.yml"), "version: 2\n").unwrap();
+        let command = Command::parse_from(["build"]);
+        let Err(e) = command.workspace(dir.path()) else {
+            panic!("expected an error without a cargo workspace");
+        };
+        assert!(matches!(e, Error::NoCargoWorkspace { .. }), "{e}");
+        assert!(e.to_string().contains("contracts-dir"), "{e}");
+    }
+
+    #[test]
+    fn create_cmd_points_cargo_at_the_discovered_manifest() {
+        let dir = write_split_project();
+        let command = Command::parse_from(["build", "--project-dir", "web"]);
+        let ws = command.workspace(dir.path()).unwrap();
+        let metadata = ws.metadata.as_ref().unwrap();
+        let manifest = dir.path().join("rust/Cargo.toml");
+
+        let cmd = command
+            .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
+            .unwrap();
+        assert_eq!(cmd.manifest_path, Some(manifest.clone()));
+
+        // An explicit --manifest-path still wins
+        let explicit = std::path::PathBuf::from("elsewhere/Cargo.toml");
+        let command = Command::parse_from(["build", "--manifest-path", "elsewhere/Cargo.toml"]);
+        let cmd = command
+            .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
+            .unwrap();
+        assert_eq!(cmd.manifest_path, Some(explicit));
     }
 }
