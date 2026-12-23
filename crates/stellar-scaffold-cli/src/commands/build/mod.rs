@@ -254,20 +254,40 @@ impl Command {
         .await;
 
         if build_clients {
-            let mut build_clients_args = self.build_clients_args.clone();
-            // Pass through the workspace_root, out_dir, global_args, and printer
-            build_clients_args.workspace_root = Some(workspace.root.clone());
-            build_clients_args.out_dir.clone_from(&self.build.out_dir);
-            build_clients_args.global_args = Some(global_args.clone());
-            build_clients_args.extensions = extensions;
-            build_clients_args.compile_ctx = Some(post_compile_ctx);
-            build_clients_args.plan = plan;
-            build_clients_args
-                .run(packages.iter().map(|p| p.name.replace('-', "_")).collect())
-                .await?;
+            self.clients_args(
+                global_args,
+                &workspace,
+                extensions,
+                Some(post_compile_ctx),
+                plan,
+            )
+            .run(packages.iter().map(|p| p.name.replace('-', "_")).collect())
+            .await?;
         }
 
         Ok(())
+    }
+
+    /// Arguments for generating clients after compiling: the project root
+    /// for writing clients, and cargo's target directory for reading Wasm.
+    fn clients_args(
+        &self,
+        global_args: &global::Args,
+        workspace: &Workspace,
+        extensions: Vec<extension::ResolvedExtension>,
+        compile_ctx: Option<CompileContext>,
+        plan: Option<env_toml::Environment>,
+    ) -> clients::ClientsArgs {
+        clients::ClientsArgs {
+            workspace_root: Some(workspace.root.clone()),
+            target_dir: workspace.target_dir.clone(),
+            out_dir: self.build.out_dir.clone(),
+            global_args: Some(global_args.clone()),
+            extensions,
+            compile_ctx,
+            plan,
+            ..self.build_clients_args.clone()
+        }
     }
 
     /// Whether this build deploys and generates clients after compiling.
@@ -744,5 +764,17 @@ crate-type = ["cdylib"]
             .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
             .unwrap();
         assert_eq!(cmd.manifest_path, Some(explicit));
+    }
+
+    #[test]
+    fn clients_get_the_project_root_and_cargo_target_dir() {
+        let dir = write_split_project();
+        let command = Command::parse_from(["build", "--project-dir", "web"]);
+        let ws = command.workspace(dir.path()).unwrap();
+        let global = stellar_cli::commands::global::Args::default();
+
+        let args = command.clients_args(&global, &ws, vec![], None, None);
+        assert_eq!(args.workspace_root, Some(dir.path().join("web")));
+        assert_eq!(args.target_dir, Some(dir.path().join("rust/target")));
     }
 }

@@ -373,6 +373,7 @@ impl Cmd {
                 plan: None,
                 env: Some(build::clients::ScaffoldEnv::Development),
                 workspace_root: Some(self.workspace_path.clone()),
+                target_dir: None,
                 out_dir: None,
                 global_args: Some(global_args.clone()),
                 extensions: vec![],

@@ -82,6 +82,10 @@ pub struct ClientsArgs {
     pub plan: Option<Environment>,
     #[arg(skip)]
     pub workspace_root: Option<std::path::PathBuf>,
+    /// Cargo's target directory, where built Wasm is found. Defaults to
+    /// `target` in `workspace_root`.
+    #[arg(skip)]
+    pub target_dir: Option<std::path::PathBuf>,
     /// Directory where wasm files are located
     #[arg(skip)]
     pub out_dir: Option<std::path::PathBuf>,
@@ -182,6 +186,8 @@ pub struct Builder {
     pub network: network::Network,
     pub source_account: UnresolvedMuxedAccount,
     pub workspace_root: PathBuf,
+    /// Cargo's target directory, which may be outside `workspace_root`.
+    target_dir: PathBuf,
     scaffold_env: ScaffoldEnv,
     printer: Print,
     pub(crate) out_dir: Option<PathBuf>,
@@ -202,6 +208,7 @@ impl Builder {
         network: network::Network,
         source_account: UnresolvedMuxedAccount,
         workspace_root: PathBuf,
+        target_dir: PathBuf,
         scaffold_env: ScaffoldEnv,
         out_dir: Option<PathBuf>,
         env: Environment,
@@ -223,6 +230,7 @@ impl Builder {
             env_label,
             scaffold_env,
             workspace_root,
+            target_dir,
             out_dir,
             env,
             pkg_manager,
@@ -286,16 +294,13 @@ impl Builder {
     }
 
     fn base_compile_ctx(&self) -> CompileContext {
-        self.compile_ctx.clone().unwrap_or_else(|| {
-            let target = self.workspace_root.join("target");
-            CompileContext {
-                config: None,
-                project_root: self.workspace_root.clone(),
-                env: self.env_label.clone(),
-                wasm_out_dir: stellar_build::deps::stellar_wasm_out_dir(&target),
-                source_dirs: vec![],
-                wasm_paths: std::collections::BTreeMap::new(),
-            }
+        self.compile_ctx.clone().unwrap_or_else(|| CompileContext {
+            config: None,
+            project_root: self.workspace_root.clone(),
+            env: self.env_label.clone(),
+            wasm_out_dir: stellar_build::deps::stellar_wasm_out_dir(&self.target_dir),
+            source_dirs: vec![],
+            wasm_paths: std::collections::BTreeMap::new(),
         })
     }
 
@@ -578,10 +583,7 @@ impl Builder {
         // require everything held across an await to be Send.
         let codegen_failure: Option<String> = async {
             if rebuild {
-                let temp_dir = workspace_root
-                    .join("target")
-                    .join(&self.project.clients_dir)
-                    .join(name);
+                let temp_dir = bindings_scratch_dir(&self.target_dir, name);
                 let temp_dir_display = temp_dir.display();
                 let config_dir = self.get_config_dir()?;
 
@@ -929,14 +931,7 @@ impl Builder {
             .and_then(|contracts| contracts.get(name)?.crate_name())
             .map(|c| c.replace('-', "_"));
         let contract_name = crate_name.as_deref().unwrap_or(name);
-        // Check if out_dir was specified and use it, otherwise fall back to target directory
-        if let Some(out_dir) = &self.out_dir {
-            out_dir.join(format!("{contract_name}.wasm"))
-        } else {
-            let workspace_root = &self.workspace_root;
-            let target_dir = workspace_root.join("target");
-            stellar_build::stellar_wasm_out_file(&target_dir, contract_name)
-        }
+        wasm_path(self.out_dir.as_deref(), &self.target_dir, contract_name)
     }
 
     fn validate_contract_names(
@@ -1393,11 +1388,16 @@ impl ClientsArgs {
 
         let project = crate::config::project(workspace_root);
 
+        let target_dir = self
+            .target_dir
+            .clone()
+            .unwrap_or_else(|| workspace_root.join("target"));
         let builder = Builder::new(
             global_args,
             network,
             default_account.parse()?,
             workspace_root.clone(),
+            target_dir,
             env,
             self.out_dir.clone(),
             current_env,
@@ -1508,6 +1508,25 @@ fn to_camel_case(name: &str) -> String {
     })
 }
 
+/// Where `build` left `contract_name`'s Wasm: in `out_dir` when given, else
+/// in Scaffold's Wasm directory inside cargo's `target_dir`.
+fn wasm_path(out_dir: Option<&Path>, target_dir: &Path, contract_name: &str) -> PathBuf {
+    match out_dir {
+        Some(out_dir) => out_dir.join(format!("{contract_name}.wasm")),
+        None => stellar_build::stellar_wasm_out_file(target_dir, contract_name),
+    }
+}
+
+/// Scratch directory where `name`'s bindings are generated and built before
+/// replacing the real client. Kept in cargo's `target_dir` with other build
+/// output, whatever `clients-dir` is.
+fn bindings_scratch_dir(target_dir: &Path, name: &str) -> PathBuf {
+    target_dir
+        .join("stellar-scaffold")
+        .join("clients")
+        .join(name)
+}
+
 fn to_network(
     global: &stellar_cli::commands::global::Args,
     Network {
@@ -1573,8 +1592,10 @@ async fn fetch_contract_spec(
 #[cfg(test)]
 mod tests {
     use super::{
-        alias_is_ours, binding_targets, render_clients_index, to_camel_case, to_pascal_case,
+        alias_is_ours, binding_targets, bindings_scratch_dir, render_clients_index, to_camel_case,
+        to_pascal_case, wasm_path,
     };
+    use std::path::Path;
     use stellar_cli::config::network::passphrase;
 
     #[test]
@@ -1631,5 +1652,26 @@ mod tests {
         assert!(index.contains(r#"networkPassphrase: "Say \"hi\"","#));
         assert!(index.contains(r#"rpcUrl: "http://localhost:8000/rpc","#));
         assert!(index.contains("allowHttp: true,"));
+    }
+
+    #[test]
+    fn wasm_comes_from_cargos_target_dir_unless_out_dir_is_set() {
+        let target = Path::new("/elsewhere/rust/target");
+        assert_eq!(
+            wasm_path(None, target, "counter"),
+            stellar_build::stellar_wasm_out_file(target, "counter")
+        );
+        assert_eq!(
+            wasm_path(Some(Path::new("/out")), target, "counter"),
+            Path::new("/out/counter.wasm")
+        );
+    }
+
+    #[test]
+    fn bindings_are_generated_inside_the_target_dir() {
+        let target = Path::new("/elsewhere/rust/target");
+        let scratch = bindings_scratch_dir(target, "counter");
+        assert!(scratch.starts_with(target), "{}", scratch.display());
+        assert!(scratch.ends_with("counter"));
     }
 }
