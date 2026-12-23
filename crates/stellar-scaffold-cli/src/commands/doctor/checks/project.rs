@@ -375,7 +375,7 @@ fn normalize(name: &str) -> String {
     name.replace('-', "_")
 }
 
-/// Reports extensions the current environment lists but cannot run.
+/// Reports extensions the project lists but cannot run.
 pub struct Extensions;
 
 #[async_trait::async_trait]
@@ -389,19 +389,13 @@ impl Check for Extensions {
     }
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
-        if ctx.workspace.is_none() {
+        let Some(workspace) = &ctx.workspace else {
             return vec![skipped_no_workspace(self.name())];
-        }
-
-        let Some(env) = ctx.environment() else {
-            return vec![Diagnosis::skipped(
-                self.name(),
-                Category::Project,
-                format!("no {ENV_FILE}"),
-            )];
         };
 
-        if env.extensions.is_empty() {
+        // A malformed environments.toml is reported by `EnvironmentsToml`
+        let extensions = workspace.extensions(&ctx.env).unwrap_or_default();
+        if extensions.is_empty() {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Project,
@@ -409,7 +403,7 @@ impl Check for Extensions {
             )];
         }
 
-        list_extensions(&env.extensions)
+        list_extensions(&extensions)
             .into_iter()
             .map(|entry| {
                 let name = entry.name;
@@ -822,6 +816,24 @@ development.extensions = ["definitely-not-installed"]
         let printer = Print::new(true);
         let findings = Extensions
             .run(&context_with_env(dir.path(), &[], &printer))
+            .await;
+
+        let finding = findings.first().unwrap();
+        assert_eq!(finding.severity, Severity::Warn);
+        assert!(
+            finding.message.contains("definitely-not-installed"),
+            "got: {}",
+            finding.message
+        );
+    }
+
+    #[tokio::test]
+    async fn extensions_reads_a_version_2_scaffold_yml() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let yaml = "version: 2\nnetworks:\n  local: {}\nextensions:\n  definitely-not-installed:\n";
+        let printer = Print::new(true);
+        let findings = Extensions
+            .run(&context_with_config(dir.path(), yaml, &printer))
             .await;
 
         let finding = findings.first().unwrap();

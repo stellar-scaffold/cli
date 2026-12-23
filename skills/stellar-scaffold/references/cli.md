@@ -48,7 +48,7 @@ If one contract fails, the rest still resolve and export, then the build exits n
 | `config check` | Validate `scaffold.yml`; exit non-zero on errors | `--network <NAME>` (also check that it's declared), `--strict` (fail on warnings), `--json`, `--project-dir <DIR>` |
 | `config show` | Print the fully resolved config for one network | `--network <NAME>` (default `STELLAR_NETWORK`, then `local`), `--json` (else YAML), `--project-dir <DIR>` |
 | `doctor` | Check toolchain, project, and local network | `--json`, `--strict`, `--project-dir <DIR>`, `--env <ENV>` (legacy projects only) |
-| `ext ls` | List configured extensions and their hooks | `[ENV]` (legacy projects only) |
+| `ext ls` | List configured extensions and their hooks | `[ENV]` (legacy projects only), `--project-dir <DIR>` |
 
 `config check` makes no network calls and reads no keys, so it is safe in CI. Each diagnostic has a code (e.g. `unknown-key`, `crate-not-found`, `unknown-account`, `deploy-not-allowed`), the line, and a suggested fix. `--json` prints `[]` when clean.
 

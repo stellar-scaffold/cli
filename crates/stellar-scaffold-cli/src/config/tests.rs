@@ -331,6 +331,37 @@ fn require_network_is_a_no_op_without_a_config() {
 }
 
 #[test]
+fn extensions_come_from_either_format() {
+    use crate::commands::build::clients::ScaffoldEnv;
+    let names = |ws: &Workspace| -> Vec<String> {
+        let entries = ws.extensions(&ScaffoldEnv::Development).unwrap();
+        entries.into_iter().map(|e| e.name).collect()
+    };
+
+    let v2 = write_config(
+        "version: 2\nnetworks:\n  local: {}\nextensions:\n  reporter:\n  indexer: { storage: sqlite }\n",
+    );
+    let ws = Workspace::at(v2.path(), None);
+    assert_eq!(names(&ws), vec!["reporter", "indexer"]);
+    let entries = ws.extensions(&ScaffoldEnv::Development).unwrap();
+    assert_eq!(
+        entries[1].config,
+        Some(serde_json::json!({ "storage": "sqlite" }))
+    );
+
+    let legacy = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        legacy.path().join("environments.toml"),
+        "[development]\nnetwork = { name = \"local\" }\nextensions = [\"reporter\"]\n",
+    )
+    .unwrap();
+    assert_eq!(names(&Workspace::at(legacy.path(), None)), vec!["reporter"]);
+
+    let none = tempfile::TempDir::new().unwrap();
+    assert!(names(&Workspace::at(none.path(), None)).is_empty());
+}
+
+#[test]
 fn without_cargo_only_workspace_contracts_warn() {
     let unavailable = |yaml: &str| {
         let dir = write_config(yaml);

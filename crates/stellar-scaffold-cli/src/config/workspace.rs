@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use super::{CONFIG_FILE, Loaded, SCHEMA_VERSION, VersionError, load, project, schema};
+use crate::commands::build::clients::ScaffoldEnv;
+use crate::commands::build::env_toml::{self, ExtensionEntry};
+use crate::commands::build::v2;
 
 /// Where a project lives, how it is configured, and which contract crates it
 /// has.
@@ -92,6 +95,24 @@ impl Workspace {
             target_dir,
             root,
         }
+    }
+
+    /// Extensions the project runs, in order: `extensions:` in a version 2
+    /// `scaffold.yml`, or `env`'s list in the deprecated `environments.toml`.
+    /// Empty without either, or when `scaffold.yml` didn't parse.
+    pub fn extensions(&self, env: &ScaffoldEnv) -> Result<Vec<ExtensionEntry>, env_toml::Error> {
+        Ok(match self.format {
+            Ok(Format::V2) => self
+                .loaded
+                .config
+                .as_ref()
+                .map(v2::extension_entries)
+                .unwrap_or_default(),
+            Ok(Format::EnvToml) => env_toml::Environment::get(&self.root, env)?
+                .map(|e| e.extensions)
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        })
     }
 
     /// Whether a project was found: `root` holds a config, or a cargo
