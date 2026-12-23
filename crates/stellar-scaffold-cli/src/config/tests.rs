@@ -293,6 +293,44 @@ fn missing_file_is_a_single_error() {
 }
 
 #[test]
+fn workspace_holds_its_loaded_config() {
+    let dir = write_config("version: 2\nnetworks:\n  preview: { extends: testnet }\n");
+    let ws = Workspace::at(dir.path(), None);
+    assert_eq!(codes(&ws.loaded), vec![Code::UnknownNetwork]);
+    assert!(ws.loaded.config.is_some());
+}
+
+#[test]
+fn require_network_reports_only_an_undeclared_network() {
+    let required = |network: &str| {
+        let (_dir, mut loaded) = load_str("version: 2\nnetworks:\n  local: {}\n", None);
+        loaded.require_network(network);
+        loaded.diagnostics
+    };
+    assert!(required("local").is_empty());
+    let missing = required("testnet");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].code, Code::UnknownNetwork);
+    assert_eq!(
+        missing[0].help.as_deref(),
+        Some("add `testnet: {}` under `networks:`")
+    );
+    assert_eq!(
+        required("locl")[0].help.as_deref(),
+        Some("did you mean `local`?")
+    );
+}
+
+#[test]
+fn require_network_is_a_no_op_without_a_config() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut loaded = load(dir.path(), None, None);
+    let before = codes(&loaded);
+    loaded.require_network("testnet");
+    assert_eq!(codes(&loaded), before);
+}
+
+#[test]
 fn without_cargo_only_workspace_contracts_warn() {
     let unavailable = |yaml: &str| {
         let dir = write_config(yaml);
@@ -580,7 +618,7 @@ fn discover_finds_crates_through_contracts_dir_in_a_sibling_layout() {
     assert_eq!(ws.root, web);
     assert_eq!(ws.crates.as_ref().unwrap().len(), 1);
     // The crate check must see crates outside the root, through `..`
-    assert_eq!(codes(&ws.load(None)), vec![]);
+    assert_eq!(codes(&ws.loaded), vec![]);
 }
 
 #[test]

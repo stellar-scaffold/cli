@@ -92,6 +92,24 @@ impl Loaded {
         self.diagnostics.iter().any(Diagnostic::is_error)
     }
 
+    /// Also require `network`, chosen by a flag or the environment, to be
+    /// declared under `networks:`. Contracts may still omit it. Nothing to
+    /// check when the file didn't parse.
+    pub fn require_network(&mut self, network: &str) {
+        let Some(config) = &self.config else { return };
+        let mut resolver = resolve::Resolver::new(config);
+        resolver.require_network(network);
+        let found = resolver.diagnostics;
+        self.diagnostics.extend(found);
+        self.sort();
+    }
+
+    /// Errors first, then in file order, for every output format.
+    fn sort(&mut self) {
+        self.diagnostics
+            .sort_by_key(|d| (d.severity, d.span.map(|s| (s.line, s.col))));
+    }
+
     /// Render every diagnostic, each followed by a blank line.
     pub fn render(&self) -> String {
         let file = self.path.file_name().map_or_else(
@@ -108,8 +126,8 @@ impl Loaded {
 /// Load and validate `scaffold.yml` in `root`.
 ///
 /// `crates` enables the check that `workspace` sources name real crates;
-/// `None` warns only when some contract has `type: workspace`. `selected` additionally requires every contract to have an entry for that
-/// network.
+/// `None` warns only when some contract has `type: workspace`. `selected`
+/// also requires that network to be declared; see [`Loaded::require_network`].
 pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<&str>) -> Loaded {
     let path = root.join(CONFIG_FILE);
     let mut loaded = Loaded {
@@ -149,13 +167,13 @@ pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<
     let env = lint::Env { root, crates };
     loaded.diagnostics.extend(lint::lint(&config, &env));
     let mut resolver = resolve::Resolver::new(&config);
-    resolver.validate_all(selected);
+    resolver.validate_all();
     loaded.diagnostics.append(&mut resolver.diagnostics);
-    // Errors first, then in file order, for every output format.
-    loaded
-        .diagnostics
-        .sort_by_key(|d| (d.severity, d.span.map(|s| (s.line, s.col))));
     loaded.config = Some(config);
+    match selected {
+        Some(network) => loaded.require_network(network),
+        None => loaded.sort(),
+    }
     loaded
 }
 

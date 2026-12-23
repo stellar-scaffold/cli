@@ -74,7 +74,7 @@ impl Cmd {
         // still checked by `ScaffoldYml`'s legacy path.
         let config = workspace_root
             .filter(|_| matches!(workspace.format, Ok(config::Format::V2)))
-            .map(|_| workspace.load(None));
+            .map(|_| workspace.loaded);
 
         let ctx = Context {
             workspace_root,

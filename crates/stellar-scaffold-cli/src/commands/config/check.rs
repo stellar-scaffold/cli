@@ -11,7 +11,7 @@ use crate::config::{self, NETWORK_ENV, Severity, WorkspaceArgs};
 
 #[derive(Parser, Debug, Clone)]
 pub struct Cmd {
-    /// Also require every contract to have an entry for this network
+    /// Also require this network to be declared under `networks:`
     #[arg(long, env = NETWORK_ENV)]
     pub network: Option<String>,
 
@@ -41,7 +41,10 @@ impl Cmd {
         let workspace = self
             .workspace
             .workspace(&std::env::current_dir().unwrap_or_default(), &printer);
-        let loaded = workspace.load(self.network.as_deref());
+        let mut loaded = workspace.loaded;
+        if let Some(network) = &self.network {
+            loaded.require_network(network);
+        }
 
         if self.json {
             println!("{}", serde_json::to_string_pretty(&loaded.diagnostics)?);

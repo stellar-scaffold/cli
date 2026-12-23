@@ -19,6 +19,10 @@ pub struct Workspace {
     /// Cargo's target directory, or `None` without a readable cargo
     /// workspace.
     pub target_dir: Option<PathBuf>,
+    /// `scaffold.yml` loaded and validated against `crates`, without a
+    /// selected network. Outside a version 2 project its diagnostics say why
+    /// the file can't be used.
+    pub loaded: Loaded,
 }
 
 impl Workspace {
@@ -64,10 +68,12 @@ impl Workspace {
         project: schema::Project,
         metadata: Option<&cargo_metadata::Metadata>,
     ) -> Self {
+        let crates = metadata.map(cdylib_crates);
         Self {
             project,
             format: Format::detect(&root),
-            crates: metadata.map(cdylib_crates),
+            loaded: load(&root, crates.as_deref(), None),
+            crates,
             target_dir: metadata.map(|m| m.target_directory.clone().into_std_path_buf()),
             root,
         }
@@ -77,11 +83,6 @@ impl Workspace {
     /// workspace was read. Otherwise `root` is only where the search started.
     pub fn is_project(&self) -> bool {
         has_config(&self.root) || self.target_dir.is_some()
-    }
-
-    /// Load and validate this workspace's `scaffold.yml`. See [`load`].
-    pub fn load(&self, selected: Option<&str>) -> Loaded {
-        load(&self.root, self.crates.as_deref(), selected)
     }
 }
 

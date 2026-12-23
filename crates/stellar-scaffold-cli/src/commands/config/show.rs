@@ -39,7 +39,7 @@ impl Cmd {
             .workspace(&std::env::current_dir().unwrap_or_default(), &printer);
         // Contracts without an entry for this network are omitted rather than
         // reported; `config check --network` enforces that rule.
-        let mut loaded = workspace.load(None);
+        let mut loaded = workspace.loaded;
         let Some(config) = loaded.config.as_ref().filter(|_| !loaded.has_errors()) else {
             loaded.diagnostics.retain(config::Diagnostic::is_error);
             eprint!("{}", loaded.render());
