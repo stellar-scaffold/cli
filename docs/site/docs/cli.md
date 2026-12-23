@@ -145,7 +145,7 @@ stellar scaffold doctor [options]
 Options:
 
 - `--env <name>`: Environment to diagnose in projects still on `environments.toml` (defaults to `development`, or `STELLAR_SCAFFOLD_ENV`). Ignored for version 2 projects
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 - `--json`: Emit findings as JSON instead of a report
 - `--strict`: Treat warnings as failures
 

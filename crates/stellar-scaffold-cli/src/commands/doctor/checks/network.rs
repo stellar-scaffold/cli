@@ -9,7 +9,7 @@ use crate::config::CONFIG_FILE;
 /// local networks, not just the one it's currently building for.
 fn local_networks(ctx: &Context<'_>) -> Result<Vec<LocalNetwork>, String> {
     if ctx.workspace_root.is_none() {
-        return Err("not in a Cargo workspace".into());
+        return Err("not in a project".into());
     }
     if let Some(loaded) = &ctx.config {
         let Some(config) = &loaded.config else {

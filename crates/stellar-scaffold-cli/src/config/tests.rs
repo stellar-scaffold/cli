@@ -652,3 +652,16 @@ fn frontend_only_workspace_has_no_target_dir() {
     let ws = Workspace::at(dir.path(), None);
     assert_eq!(ws.target_dir, None);
 }
+
+#[test]
+fn a_config_or_a_cargo_workspace_makes_a_project() {
+    let config_only = write_config("version: 2\n");
+    assert!(Workspace::at(config_only.path(), None).is_project());
+
+    let cargo_only = tempfile::TempDir::new().unwrap();
+    write_crate(cargo_only.path(), "counter");
+    assert!(Workspace::at(cargo_only.path(), None).is_project());
+
+    let neither = tempfile::TempDir::new().unwrap();
+    assert!(!Workspace::at(neither.path(), None).is_project());
+}

@@ -64,6 +64,12 @@ impl Workspace {
         }
     }
 
+    /// Whether a project was found: `root` holds a config, or a cargo
+    /// workspace was read. Otherwise `root` is only where the search started.
+    pub fn is_project(&self) -> bool {
+        has_config(&self.root) || self.target_dir.is_some()
+    }
+
     /// Load and validate this workspace's `scaffold.yml`. See [`load`].
     pub fn load(&self, selected: Option<&str>) -> Loaded {
         load(&self.root, self.crates.as_deref(), selected)

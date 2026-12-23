@@ -168,8 +168,8 @@ pub static NO_COMMANDS: std::sync::LazyLock<FakeCommands> =
 
 /// Everything the checks read, resolved once before running so we don't need to
 /// re-read/parse mid checks. `workspace_root` is `None` when `doctor` is called
-/// outside a Cargo workspace (i.e. only checking toolchain) so project and
-/// network checks report `Skipped`.
+/// outside any project, with neither a config nor a cargo workspace (i.e. only
+/// checking toolchain), so project and network checks report `Skipped`.
 pub struct Context<'a> {
     pub workspace_root: Option<&'a Path>,
     /// How checks shell out, injected so they are testable without the real
@@ -179,10 +179,11 @@ pub struct Context<'a> {
     /// Parse outcome of `environments.toml`. `Ok(None)` means the file is
     /// absent; the error is kept so a check can report a malformed file.
     pub environment: Result<Option<env_toml::Environment>, env_toml::Error>,
-    /// Cargo package names in the workspace, for validating contract keys.
+    /// Contract (`cdylib`) crate names in the workspace, for validating
+    /// contract keys.
     pub package_names: Vec<String>,
     /// Load outcome of a version 2 `scaffold.yml`. `None` outside a
-    /// workspace, or when the file is absent or declares another version.
+    /// project, or when the file is absent or declares another version.
     pub config: Option<crate::config::Loaded>,
     pub printer: &'a Print,
 }

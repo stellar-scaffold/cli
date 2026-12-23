@@ -143,7 +143,7 @@ pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<
     if crates.is_none() {
         loaded.diagnostics.push(
             Diagnostic::warning(Code::WorkspaceUnavailable, "could not read the cargo workspace; skipped checking that `workspace` crates exist")
-                .help("run from inside the project, or pass --manifest-path"),
+                .help("check that cargo is installed and `project.contracts-dir` points inside a cargo workspace"),
         );
     }
     let env = lint::Env { root, crates };

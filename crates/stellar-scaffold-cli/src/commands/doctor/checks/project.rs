@@ -31,7 +31,7 @@ impl Check for ScaffoldYml {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Project,
-                "not in a Cargo workspace",
+                "not in a project",
             )];
         };
 
@@ -168,7 +168,7 @@ impl Check for EngineConstraint {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Project,
-                "not in a Cargo workspace",
+                "not in a project",
             )];
         };
 
@@ -424,7 +424,7 @@ impl Check for Extensions {
 }
 
 fn skipped_no_workspace(name: &'static str) -> Diagnosis {
-    Diagnosis::skipped(name, Category::Project, "not in a Cargo workspace")
+    Diagnosis::skipped(name, Category::Project, "not in a project")
 }
 
 #[cfg(test)]
