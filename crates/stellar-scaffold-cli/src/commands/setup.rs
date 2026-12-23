@@ -40,7 +40,8 @@ pub async fn prepare(
 ) -> Result<(), Error> {
     let printer = Print::new(global_args.quiet);
 
-    crate::config::check_version(project_path)?;
+    let workspace = crate::config::Workspace::at(project_path, None);
+    workspace.format.clone()?;
     check_engine_constraint(project_path)?;
 
     for dir in dot_env_dirs(project_path) {
@@ -52,8 +53,8 @@ pub async fn prepare(
     ensure_extensions_installed(project_path, &printer, yes);
 
     let mut build_command = build::Command::parse_from(["build"]);
-    build_command.build.manifest_path = Some(project_path.join("Cargo.toml"));
-    let local_networks = docker::local_networks(project_path);
+    build_command.project_dir = Some(project_path.to_path_buf());
+    let local_networks = docker::local_networks(&workspace);
     if !local_networks.is_empty() && Command::new("docker").arg("--version").output().is_err() {
         let names: Vec<_> = local_networks.iter().map(|n| n.name.as_str()).collect();
         printer.warnln("Docker not found. Install it from https://docs.docker.com/get-docker/");
@@ -69,7 +70,7 @@ pub async fn prepare(
             run_install(pkg_manager.kind.command(), project_path, &printer);
         }
         let network_flag = build_command.build_clients_args.network.as_deref();
-        let (network, local) = deploy_target(project_path, network_flag, &local_networks);
+        let (network, local) = deploy_target(&workspace, network_flag, &local_networks);
         printer.infoln(deploy_notice(&network, local));
     } else {
         printer.infoln("Compiling contracts...");
@@ -108,11 +109,11 @@ pub async fn prepare(
 /// network `build` selects for a version 2 project, or environments.toml's
 /// `development` environment.
 fn deploy_target(
-    project_path: &Path,
+    workspace: &crate::config::Workspace,
     network_flag: Option<&str>,
     local_networks: &[docker::LocalNetwork],
 ) -> (String, bool) {
-    if build::v2::is_v2(project_path) {
+    if workspace.is_v2() {
         let (name, _) = build::v2::select_network(network_flag);
         let local = local_networks.iter().any(|n| n.name == name);
         return (name, local);
@@ -486,13 +487,14 @@ mod tests {
             "version: 2\nnetworks:\n  local: {}\n  testnet: {}\n",
         )
         .unwrap();
-        let local = docker::local_networks(dir.path());
+        let workspace = crate::config::Workspace::at(dir.path(), None);
+        let local = docker::local_networks(&workspace);
         assert_eq!(
-            deploy_target(dir.path(), Some("testnet"), &local),
+            deploy_target(&workspace, Some("testnet"), &local),
             ("testnet".to_string(), false)
         );
         assert_eq!(
-            deploy_target(dir.path(), Some("local"), &local),
+            deploy_target(&workspace, Some("local"), &local),
             ("local".to_string(), true)
         );
     }

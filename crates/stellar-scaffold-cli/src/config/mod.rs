@@ -34,8 +34,7 @@ use std::path::{Path, PathBuf};
 pub use diagnostic::{Code, Diagnostic, Severity};
 pub use schema::Config;
 pub use workspace::{
-    Format, Workspace, WorkspaceArgs, cdylib_crates, check_version, declared_version, find_root,
-    uses_env_toml,
+    Format, Workspace, WorkspaceArgs, cdylib_crates, declared_version, find_root, uses_env_toml,
 };
 
 /// Name of the config file at the project root.
@@ -77,6 +76,7 @@ pub fn is_valid_name(name: &str) -> bool {
 }
 
 /// The result of loading `scaffold.yml`.
+#[derive(Clone)]
 pub struct Loaded {
     /// Path of the file, for rendering diagnostics.
     pub path: PathBuf,
@@ -126,9 +126,9 @@ impl Loaded {
 /// Load and validate `scaffold.yml` in `root`.
 ///
 /// `crates` enables the check that `workspace` sources name real crates;
-/// `None` warns only when some contract has `type: workspace`. `selected`
-/// also requires that network to be declared; see [`Loaded::require_network`].
-pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<&str>) -> Loaded {
+/// `None` warns only when some contract has `type: workspace`. A network
+/// chosen outside the file is checked with [`Loaded::require_network`].
+pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>) -> Loaded {
     let path = root.join(CONFIG_FILE);
     let mut loaded = Loaded {
         path: path.clone(),
@@ -170,10 +170,7 @@ pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<
     resolver.validate_all();
     loaded.diagnostics.append(&mut resolver.diagnostics);
     loaded.config = Some(config);
-    match selected {
-        Some(network) => loaded.require_network(network),
-        None => loaded.sort(),
-    }
+    loaded.sort();
     loaded
 }
 
@@ -353,7 +350,7 @@ pub fn project(root: &Path) -> schema::Project {
     if let Ok(config) = schema::parse(&source) {
         return config.project;
     }
-    // A version 1 file only counts beside environments.toml, matching check_version
+    // A version 1 file only counts beside environments.toml, matching Format::detect
     if uses_env_toml(root) {
         let dirs = serde_saphyr::from_str::<LegacyFile>(&source)
             .map(|file| file.config)

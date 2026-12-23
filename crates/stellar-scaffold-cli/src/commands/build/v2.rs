@@ -4,13 +4,11 @@
 //! `Environment` the clients pipeline already consumes, so projects on either
 //! config format share one deploy path until `environments.toml` is retired.
 
-use std::path::{Path, PathBuf};
-
 use indexmap::IndexMap;
 use stellar_cli::print::Print;
 
 use super::env_toml::{self, Account, Environment, ExtensionEntry, ResolvedDeploy};
-use crate::config::{self, Code, cli_args, interpolate, resolve, source::SourceType};
+use crate::config::{self, cli_args, interpolate, resolve, source::SourceType};
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -21,11 +19,6 @@ pub enum Error {
     Resolve(String),
     #[error("⛔ ️contract `{name}` uses {feature}, which `build` does not support yet")]
     Unsupported { name: String, feature: String },
-}
-
-/// Whether the project at `root` uses a version 2 `scaffold.yml`.
-pub fn is_v2(root: &Path) -> bool {
-    matches!(config::Format::detect(root), Ok(config::Format::V2))
 }
 
 /// Set by stellar-cli to `use` when it filled [`config::NETWORK_ENV`] from
@@ -62,35 +55,26 @@ fn pick_network(
     }
 }
 
-/// Validate `scaffold.yml` in `root` without selecting a network. Warnings
-/// are printed; errors are returned rendered.
-pub fn validate(
-    root: &Path,
-    crates: Option<&[(String, PathBuf)]>,
-    printer: &Print,
-) -> Result<config::Config, Error> {
-    loaded_config(config::load(root, crates, None), printer)
+/// Check a loaded `scaffold.yml` without selecting a network. Warnings are
+/// printed; errors are returned rendered.
+pub fn validate(loaded: config::Loaded, printer: &Print) -> Result<config::Config, Error> {
+    loaded_config(loaded, printer)
 }
 
-/// Validate `scaffold.yml` for `network_name` and translate it into the
-/// `Environment` the clients pipeline consumes. Every contract must list the
-/// network.
+/// Check a loaded `scaffold.yml` for `network_name`, which must be declared,
+/// and translate it into the `Environment` the clients pipeline consumes.
+/// Contracts that don't list the network are left out.
 pub fn plan(
-    root: &Path,
-    crates: Option<&[(String, PathBuf)]>,
+    mut loaded: config::Loaded,
     network_name: &str,
     printer: &Print,
 ) -> Result<Environment, Error> {
-    let config = loaded_config(config::load(root, crates, Some(network_name)), printer)?;
+    loaded.require_network(network_name);
+    let config = loaded_config(loaded, printer)?;
     translate(&config, network_name, &|name| std::env::var(name).ok())
 }
 
 fn loaded_config(mut loaded: config::Loaded, printer: &Print) -> Result<config::Config, Error> {
-    // Without cargo metadata the crate check is skipped; not worth a warning
-    // on every build.
-    loaded
-        .diagnostics
-        .retain(|d| d.code != Code::WorkspaceUnavailable);
     if loaded.has_errors() {
         loaded.diagnostics.retain(config::Diagnostic::is_error);
         return Err(Error::Invalid(loaded.render()));
@@ -190,12 +174,11 @@ pub fn unlisted_crates<'a>(
 /// Extensions and the hook `env` label for a version 2 project that isn't
 /// building clients: validates `scaffold.yml` without resolving a network.
 pub fn hook_inputs(
-    root: &Path,
-    crates: Option<&[(String, PathBuf)]>,
+    loaded: config::Loaded,
     network_flag: Option<&str>,
     printer: &Print,
 ) -> Result<(Vec<ExtensionEntry>, String), Error> {
-    let config = validate(root, crates, printer)?;
+    let config = validate(loaded, printer)?;
     let (network, _) = select_network(network_flag);
     Ok((extension_entries(&config), network))
 }
@@ -415,5 +398,20 @@ contracts:
             translate_yaml(yaml, "local"),
             Err(Error::Resolve(_))
         ));
+    }
+
+    #[test]
+    fn plan_requires_the_selected_network_to_be_declared() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(config::CONFIG_FILE),
+            "version: 2\nnetworks:\n  local: {}\n",
+        )
+        .unwrap();
+        let loaded = config::load(dir.path(), Some(&[]));
+        let Err(Error::Invalid(rendered)) = plan(loaded, "testnet", &Print::new(true)) else {
+            panic!("expected testnet to be rejected");
+        };
+        assert!(rendered.contains("unknown-network"), "{rendered}");
     }
 }

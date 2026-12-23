@@ -382,12 +382,10 @@ impl Command {
                 "STELLAR_SCAFFOLD_ENV is ignored with a version 2 scaffold.yml; use --network or STELLAR_NETWORK",
             );
         }
-        let workspace_root = workspace.root.as_path();
-        let crates = workspace.crates.as_deref();
         let network_flag = self.build_clients_args.network.as_deref();
         if !resolve_network {
             let (extensions, env_label) =
-                v2::hook_inputs(workspace_root, crates, network_flag, printer)?;
+                v2::hook_inputs(workspace.loaded.clone(), network_flag, printer)?;
             return Ok(Inputs {
                 plan: None,
                 extensions,
@@ -397,7 +395,7 @@ impl Command {
 
         let (network, source) = v2::select_network(network_flag);
         printer.infoln(format!("Building for network {network:?} (from {source})"));
-        let plan = v2::plan(workspace_root, crates, &network, printer)?;
+        let plan = v2::plan(workspace.loaded.clone(), &network, printer)?;
         let unlisted = v2::unlisted_crates(packages.iter().map(|p| p.name.as_str()), &plan);
         if !unlisted.is_empty() {
             printer.infoln(format!(

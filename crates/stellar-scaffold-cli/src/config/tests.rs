@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use clap::{CommandFactory, Parser};
 
 use super::{
-    Code, Format, Loaded, VersionError, Workspace, WorkspaceArgs, check_version, find_root, load,
-    project, resolved_view,
+    Code, Format, Loaded, VersionError, Workspace, WorkspaceArgs, find_root, load, project,
+    resolved_view,
 };
 
 const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -18,7 +18,10 @@ fn load_str(yaml: &str, selected: Option<&str>) -> (tempfile::TempDir, Loaded) {
         "fungible_token".to_string(),
         dir.path().join("contracts/fungible_token"),
     )];
-    let loaded = load(dir.path(), Some(&crates), selected);
+    let mut loaded = load(dir.path(), Some(&crates));
+    if let Some(network) = selected {
+        loaded.require_network(network);
+    }
     (dir, loaded)
 }
 
@@ -288,7 +291,7 @@ fn crate_check_is_scoped_to_contracts_dir() {
 #[test]
 fn missing_file_is_a_single_error() {
     let dir = tempfile::TempDir::new().unwrap();
-    let loaded = load(dir.path(), Some(&Vec::<(String, PathBuf)>::new()), None);
+    let loaded = load(dir.path(), Some(&Vec::<(String, PathBuf)>::new()));
     assert_eq!(codes(&loaded), vec![Code::SchemaVersion]);
 }
 
@@ -324,7 +327,7 @@ fn require_network_reports_only_an_undeclared_network() {
 #[test]
 fn require_network_is_a_no_op_without_a_config() {
     let dir = tempfile::TempDir::new().unwrap();
-    let mut loaded = load(dir.path(), None, None);
+    let mut loaded = load(dir.path(), None);
     let before = codes(&loaded);
     loaded.require_network("testnet");
     assert_eq!(codes(&loaded), before);
@@ -365,7 +368,7 @@ fn extensions_come_from_either_format() {
 fn without_cargo_only_workspace_contracts_warn() {
     let unavailable = |yaml: &str| {
         let dir = write_config(yaml);
-        codes(&load(dir.path(), None, None)).contains(&Code::WorkspaceUnavailable)
+        codes(&load(dir.path(), None)).contains(&Code::WorkspaceUnavailable)
     };
     let head = "version: 2\nnetworks:\n  local: {}\ncontracts:\n";
     assert!(!unavailable("version: 2\n"));
@@ -384,35 +387,6 @@ fn write_config(yaml: &str) -> tempfile::TempDir {
     let dir = tempfile::TempDir::new().unwrap();
     std::fs::write(dir.path().join(super::CONFIG_FILE), yaml).unwrap();
     dir
-}
-
-#[test]
-fn check_version_accepts_version_2() {
-    assert!(check_version(write_config("version: 2\n").path()).is_ok());
-    assert!(matches!(
-        check_version(write_config("version: 1\n").path()),
-        Err(VersionError::UnsupportedVersion { found: 1 })
-    ));
-    assert!(matches!(
-        check_version(write_config("networks: {}\n").path()),
-        Err(VersionError::MissingVersion)
-    ));
-    let empty = tempfile::TempDir::new().unwrap();
-    assert!(matches!(
-        check_version(empty.path()),
-        Err(VersionError::MissingVersion)
-    ));
-}
-
-#[test]
-fn check_version_accepts_any_environments_toml_project() {
-    let with_v1 = write_config("version: 1\n");
-    std::fs::write(with_v1.path().join("environments.toml"), "").unwrap();
-    assert!(check_version(with_v1.path()).is_ok());
-
-    let without_yml = tempfile::TempDir::new().unwrap();
-    std::fs::write(without_yml.path().join("environments.toml"), "").unwrap();
-    assert!(check_version(without_yml.path()).is_ok());
 }
 
 #[test]
@@ -532,6 +506,10 @@ fn format_rejects_v1_alone_and_missing_versions() {
     assert!(matches!(
         Format::detect(write_config("version: 1\n").path()),
         Err(VersionError::UnsupportedVersion { found: 1 })
+    ));
+    assert!(matches!(
+        Format::detect(write_config("networks: {}\n").path()),
+        Err(VersionError::MissingVersion)
     ));
     let empty = tempfile::TempDir::new().unwrap();
     assert!(matches!(

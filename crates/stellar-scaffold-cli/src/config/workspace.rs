@@ -103,7 +103,7 @@ impl Workspace {
         Self {
             project,
             format: Format::detect(&root),
-            loaded: load(&root, crates.as_deref(), None),
+            loaded: load(&root, crates.as_deref()),
             crates,
             target_dir,
             metadata: Err("cargo was not run".to_string()),
@@ -266,13 +266,6 @@ impl Format {
             Some(found) => Err(VersionError::UnsupportedVersion { found }),
         }
     }
-}
-
-/// Check that `scaffold.yml` in `root` declares [`SCHEMA_VERSION`]. A project
-/// configured by the deprecated `environments.toml` passes whatever its
-/// `scaffold.yml` says, or without one.
-pub fn check_version(root: &Path) -> Result<(), VersionError> {
-    Format::detect(root).map(|_| ())
 }
 
 /// Whether `root` has the deprecated `environments.toml`. A version 2
