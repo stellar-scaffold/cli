@@ -177,7 +177,8 @@ impl Cmd {
         let (tx, mut rx) = mpsc::channel::<Message>(100);
         let rebuild_state = Arc::new(Mutex::new(false));
         let workspace = self.build_cmd.workspace(&env::current_dir()?)?;
-        let metadata = build::Command::cargo(&workspace)?;
+        // Without cargo only `scaffold.yml` is watched
+        let metadata = workspace.metadata.as_ref().ok();
         let workspace_root = workspace.root.as_path();
 
         workspace.format.clone()?;
@@ -195,7 +196,10 @@ impl Cmd {
         };
         let env_label = inputs.env_label;
         let extensions = extension::discover(&inputs.extensions, &printer);
-        let all_packages = self.build_cmd.list_packages(metadata)?;
+        let all_packages = match metadata {
+            Some(metadata) => self.build_cmd.list_packages(metadata)?,
+            None => Vec::new(),
+        };
         let packages: Vec<PathBuf> = all_packages
             .iter()
             .map(|p| {
@@ -207,11 +211,8 @@ impl Cmd {
             })
             .collect();
 
-        let watcher = Watcher::new(
-            workspace_root,
-            metadata.workspace_root.as_std_path(),
-            &packages,
-        );
+        let cargo_root = metadata.map_or(workspace_root, |m| m.workspace_root.as_std_path());
+        let watcher = Watcher::new(workspace_root, cargo_root, &packages);
         let watch_dirs = watcher.watches();
         for package_path in watcher.packages.iter() {
             printer.infoln(format!("Watching {}", package_path.display()));
@@ -233,7 +234,10 @@ impl Cmd {
         // same context: per-contract wasm/deploy fields are not available at
         // this level (extensions that need them should use compile/deploy/codegen
         // hooks instead).
-        let target_dir = metadata.target_directory.as_std_path();
+        let target_dir = workspace
+            .target_dir
+            .clone()
+            .unwrap_or_else(|| workspace_root.join("target"));
         let watch_paths: Vec<PathBuf> = std::iter::once(workspace_root.to_path_buf())
             .chain(packages.iter().cloned())
             .collect();
@@ -241,7 +245,7 @@ impl Cmd {
             config: None,
             project_root: workspace_root.to_path_buf(),
             env: env_label,
-            wasm_out_dir: stellar_build::deps::stellar_wasm_out_dir(target_dir),
+            wasm_out_dir: stellar_build::deps::stellar_wasm_out_dir(&target_dir),
             source_dirs: packages.clone(),
             network: None,
             contracts: all_packages

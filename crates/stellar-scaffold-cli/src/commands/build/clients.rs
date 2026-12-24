@@ -82,8 +82,8 @@ pub struct ClientsArgs {
     pub plan: Option<Environment>,
     #[arg(skip)]
     pub workspace_root: Option<std::path::PathBuf>,
-    /// Cargo's target directory, where built Wasm is found. Defaults to
-    /// `target` in `workspace_root`.
+    /// Cargo's target directory, where built Wasm is found. `None` for a
+    /// project built without cargo.
     #[arg(skip)]
     pub target_dir: Option<std::path::PathBuf>,
     /// Directory where wasm files are located
@@ -187,7 +187,8 @@ pub struct Builder {
     pub source_account: UnresolvedMuxedAccount,
     pub workspace_root: PathBuf,
     /// Cargo's target directory, which may be outside `workspace_root`.
-    target_dir: PathBuf,
+    /// `None` without cargo, when no contract has Wasm of its own.
+    target_dir: Option<PathBuf>,
     scaffold_env: ScaffoldEnv,
     printer: Print,
     pub(crate) out_dir: Option<PathBuf>,
@@ -208,7 +209,7 @@ impl Builder {
         network: network::Network,
         source_account: UnresolvedMuxedAccount,
         workspace_root: PathBuf,
-        target_dir: PathBuf,
+        target_dir: Option<PathBuf>,
         scaffold_env: ScaffoldEnv,
         out_dir: Option<PathBuf>,
         env: Environment,
@@ -298,7 +299,7 @@ impl Builder {
             config: None,
             project_root: self.workspace_root.clone(),
             env: self.env_label.clone(),
-            wasm_out_dir: stellar_build::deps::stellar_wasm_out_dir(&self.target_dir),
+            wasm_out_dir: stellar_build::deps::stellar_wasm_out_dir(&self.cargo_target_dir()),
             source_dirs: vec![],
             wasm_paths: std::collections::BTreeMap::new(),
         })
@@ -583,7 +584,11 @@ impl Builder {
         // require everything held across an await to be Send.
         let codegen_failure: Option<String> = async {
             if rebuild {
-                let temp_dir = bindings_scratch_dir(&self.target_dir, name);
+                if self.target_dir.is_none() {
+                    crate::state::create_dir(workspace_root)?;
+                }
+                let temp_dir =
+                    bindings_scratch_dir(self.target_dir.as_deref(), workspace_root, name);
                 let temp_dir_display = temp_dir.display();
                 let config_dir = self.get_config_dir()?;
 
@@ -874,11 +879,12 @@ impl Builder {
 
     async fn handle_contracts(&self, package_names: Vec<String>) -> Result<(), Error> {
         let printer = self.printer();
-        if package_names.is_empty() {
-            return Ok(());
-        }
+        // scaffold.yml lists every contract, including ones with no crate
         if self.env.from_scaffold_yml {
             return self.handle_listed_contracts(&package_names).await;
+        }
+        if package_names.is_empty() {
+            return Ok(());
         }
         let contracts = self.env.contracts.as_ref();
         let network = &self.network;
@@ -931,7 +937,19 @@ impl Builder {
             .and_then(|contracts| contracts.get(name)?.crate_name())
             .map(|c| c.replace('-', "_"));
         let contract_name = crate_name.as_deref().unwrap_or(name);
-        wasm_path(self.out_dir.as_deref(), &self.target_dir, contract_name)
+        wasm_path(
+            self.out_dir.as_deref(),
+            &self.cargo_target_dir(),
+            contract_name,
+        )
+    }
+
+    /// Cargo's target directory, or where it would be at the project root.
+    /// Only contracts built by cargo read Wasm from it.
+    fn cargo_target_dir(&self) -> PathBuf {
+        self.target_dir
+            .clone()
+            .unwrap_or_else(|| self.workspace_root.join("target"))
     }
 
     fn validate_contract_names(
@@ -1388,16 +1406,12 @@ impl ClientsArgs {
 
         let project = crate::config::project(workspace_root);
 
-        let target_dir = self
-            .target_dir
-            .clone()
-            .unwrap_or_else(|| workspace_root.join("target"));
         let builder = Builder::new(
             global_args,
             network,
             default_account.parse()?,
             workspace_root.clone(),
-            target_dir,
+            self.target_dir.clone(),
             env,
             self.out_dir.clone(),
             current_env,
@@ -1519,12 +1533,14 @@ fn wasm_path(out_dir: Option<&Path>, target_dir: &Path, contract_name: &str) -> 
 
 /// Scratch directory where `name`'s bindings are generated and built before
 /// replacing the real client. Kept in cargo's `target_dir` with other build
-/// output, whatever `clients-dir` is.
-fn bindings_scratch_dir(target_dir: &Path, name: &str) -> PathBuf {
-    target_dir
-        .join("stellar-scaffold")
-        .join("clients")
-        .join(name)
+/// output, whatever `clients-dir` is; without cargo, in Scaffold's own
+/// git-ignored directory at `root`.
+fn bindings_scratch_dir(target_dir: Option<&Path>, root: &Path, name: &str) -> PathBuf {
+    match target_dir {
+        Some(target_dir) => target_dir.join("stellar-scaffold").join("clients"),
+        None => root.join(crate::state::DIR).join("clients"),
+    }
+    .join(name)
 }
 
 fn to_network(
@@ -1669,9 +1685,18 @@ mod tests {
 
     #[test]
     fn bindings_are_generated_inside_the_target_dir() {
-        let target = Path::new("/elsewhere/rust/target");
-        let scratch = bindings_scratch_dir(target, "counter");
+        let (root, target) = (Path::new("/web"), Path::new("/elsewhere/rust/target"));
+        let scratch = bindings_scratch_dir(Some(target), root, "counter");
         assert!(scratch.starts_with(target), "{}", scratch.display());
         assert!(scratch.ends_with("counter"));
+    }
+
+    #[test]
+    fn without_cargo_bindings_are_generated_in_scaffolds_own_dir() {
+        let root = Path::new("/web");
+        assert_eq!(
+            bindings_scratch_dir(None, root, "counter"),
+            root.join(crate::state::DIR).join("clients/counter")
+        );
     }
 }

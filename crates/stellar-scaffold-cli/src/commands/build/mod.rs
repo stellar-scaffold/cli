@@ -132,16 +132,45 @@ impl Command {
     }
 
     /// The project to build, found from `start` (normally the current
-    /// directory) or `--project-dir`. Fails without a cargo workspace to
-    /// build.
+    /// directory) or `--project-dir`. Fails without a cargo workspace when
+    /// the build needs one; see [`Self::needs_cargo`].
     pub fn workspace(&self, start: &Path) -> Result<Workspace, Error> {
         let workspace = Workspace::locate(
             start,
             self.project_dir.as_deref(),
             self.build.manifest_path.as_deref(),
         );
-        Self::cargo(&workspace)?;
+        if self.needs_cargo(&workspace) {
+            Self::cargo(&workspace)?;
+        }
         Ok(workspace)
+    }
+
+    /// Whether this build compiles crates: `--package` names one, a contract
+    /// has `type: workspace`, or the project uses `environments.toml`, whose
+    /// contracts are all crates. Otherwise every contract is already deployed
+    /// and only its client is generated.
+    fn needs_cargo(&self, workspace: &Workspace) -> bool {
+        self.build.package.is_some()
+            || !workspace.is_v2()
+            || workspace
+                .loaded
+                .config
+                .as_ref()
+                .is_some_and(crate::config::Config::uses_workspace)
+    }
+
+    /// Crates to compile, in build order, and the manifest of the workspace
+    /// they build from, wherever it is. None without cargo.
+    fn crates(&self, workspace: &Workspace) -> Result<(Vec<Package>, Option<PathBuf>), Error> {
+        let Ok(metadata) = &workspace.metadata else {
+            return Ok((Vec::new(), None));
+        };
+        let manifest = metadata
+            .workspace_root
+            .join("Cargo.toml")
+            .into_std_path_buf();
+        Ok((self.list_packages(metadata)?, Some(manifest)))
     }
 
     /// The cargo workspace `workspace` builds from.
@@ -159,14 +188,8 @@ impl Command {
         let printer = Print::new(global_args.quiet);
         let workspace =
             self.workspace(&std::env::current_dir().map_err(Error::GettingCurrentDir)?)?;
-        let metadata = Self::cargo(&workspace)?;
-        let packages = self.list_packages(metadata)?;
+        let (packages, manifest) = self.crates(&workspace)?;
         let workspace_root = workspace.root.as_path();
-        // Each contract builds from the discovered workspace, wherever it is
-        let manifest = metadata
-            .workspace_root
-            .join("Cargo.toml")
-            .into_std_path_buf();
         if !workspace.is_v2() {
             self.start_development_container(workspace_root, &printer)
                 .await?;
@@ -179,7 +202,11 @@ impl Command {
             return Ok(());
         }
 
-        let target_dir = &metadata.target_directory;
+        // Without cargo nothing compiles; hooks still see where Wasm would go
+        let target_dir = workspace
+            .target_dir
+            .clone()
+            .unwrap_or_else(|| workspace_root.join("target"));
         let build_clients = self.builds_clients(workspace.is_v2(), &printer);
 
         // Configuration for this build: a resolved plan for version 2
@@ -194,10 +221,11 @@ impl Command {
             .unwrap_or_else(|| self.empty_inputs());
         let extensions = extension::discover(&extensions, &printer);
         // Build pre-compile context (wasm_paths is empty before compilation).
-        let wasm_out_dir =
-            self.build.out_dir.clone().unwrap_or_else(|| {
-                stellar_build::deps::stellar_wasm_out_dir(target_dir.as_std_path())
-            });
+        let wasm_out_dir = self
+            .build
+            .out_dir
+            .clone()
+            .unwrap_or_else(|| stellar_build::deps::stellar_wasm_out_dir(&target_dir));
         let source_dirs: Vec<std::path::PathBuf> = packages
             .iter()
             .filter_map(|p| p.manifest_path.parent())
@@ -220,11 +248,13 @@ impl Command {
         )
         .await;
 
-        for p in &packages {
-            // Resolve the command (and its non-Send error) before the await so the
-            // rebuild future stays Send for `tokio::spawn` in `watch`.
-            let cmd = self.create_cmd(p, target_dir, &manifest)?;
-            cmd.run(global_args).await?;
+        if let Some(manifest) = &manifest {
+            for p in &packages {
+                // Resolve the command (and its non-Send error) before the await so the
+                // rebuild future stays Send for `tokio::spawn` in `watch`.
+                let cmd = self.create_cmd(p, &target_dir, manifest)?;
+                cmd.run(global_args).await?;
+            }
         }
 
         // Build post-compile context with populated wasm_paths.
@@ -232,7 +262,7 @@ impl Command {
             .iter()
             .map(|p| {
                 let name = p.name.replace('-', "_");
-                let path = stellar_build::stellar_wasm_out_file(target_dir.as_std_path(), &name);
+                let path = stellar_build::stellar_wasm_out_file(&target_dir, &name);
                 (name, path)
             })
             .collect();
@@ -447,19 +477,12 @@ impl Command {
 
     /// The `stellar contract build` command for package `p`, built from the
     /// workspace at `manifest` unless `--manifest-path` chose another.
-    fn create_cmd(
-        &self,
-        p: &Package,
-        target_dir: &Utf8PathBuf,
-        manifest: &Path,
-    ) -> Result<Cmd, Error> {
+    fn create_cmd(&self, p: &Package, target_dir: &Path, manifest: &Path) -> Result<Cmd, Error> {
         let mut cmd = self.build.clone();
         cmd.manifest_path = cmd.manifest_path.or_else(|| Some(manifest.to_path_buf()));
-        cmd.out_dir = cmd.out_dir.or_else(|| {
-            Some(stellar_build::deps::stellar_wasm_out_dir(
-                target_dir.as_std_path(),
-            ))
-        });
+        cmd.out_dir = cmd
+            .out_dir
+            .or_else(|| Some(stellar_build::deps::stellar_wasm_out_dir(target_dir)));
 
         // Name is required in Cargo toml, so it should fail regardless
         if p.name.is_empty() {
@@ -646,7 +669,11 @@ crate-type = ["cdylib"]
             .unwrap();
         let command = Command::parse_from(["build"]);
         let cmd = command
-            .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
+            .create_cmd(
+                &metadata.packages[0],
+                metadata.target_directory.as_std_path(),
+                &manifest,
+            )
             .unwrap();
         let meta: std::collections::BTreeMap<_, _> = cmd.build_args.meta.into_iter().collect();
 
@@ -733,13 +760,47 @@ crate-type = ["cdylib"]
     #[test]
     fn build_without_cargo_reports_why() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("scaffold.yml"), "version: 2\n").unwrap();
+        std::fs::write(
+            dir.path().join("scaffold.yml"),
+            "version: 2\nnetworks:\n  local: {}\ncontracts:\n  counter:\n    type: workspace\n    source: counter\n    networks: { local: }\n",
+        )
+        .unwrap();
         let command = Command::parse_from(["build"]);
         let Err(e) = command.workspace(dir.path()) else {
             panic!("expected an error without a cargo workspace");
         };
         assert!(matches!(e, Error::NoCargoWorkspace { .. }), "{e}");
         assert!(e.to_string().contains("contracts-dir"), "{e}");
+    }
+
+    /// A frontend-only project whose one contract is already deployed.
+    fn write_frontend_only_project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("scaffold.yml"),
+            "version: 2\nnetworks:\n  local: {}\ncontracts:\n  xlm:\n    type: contract\n    source: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC\n    networks: { local: }\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn build_needs_no_cargo_without_workspace_contracts() {
+        let dir = write_frontend_only_project();
+        let ws = Command::parse_from(["build"])
+            .workspace(dir.path())
+            .unwrap();
+        assert!(ws.metadata.is_err());
+    }
+
+    #[test]
+    fn package_still_needs_cargo() {
+        let dir = write_frontend_only_project();
+        let command = Command::parse_from(["build", "--package", "counter"]);
+        assert!(matches!(
+            command.workspace(dir.path()),
+            Err(Error::NoCargoWorkspace { .. })
+        ));
     }
 
     #[test]
@@ -751,7 +812,11 @@ crate-type = ["cdylib"]
         let manifest = dir.path().join("rust/Cargo.toml");
 
         let cmd = command
-            .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
+            .create_cmd(
+                &metadata.packages[0],
+                metadata.target_directory.as_std_path(),
+                &manifest,
+            )
             .unwrap();
         assert_eq!(cmd.manifest_path, Some(manifest.clone()));
 
@@ -759,7 +824,11 @@ crate-type = ["cdylib"]
         let explicit = std::path::PathBuf::from("elsewhere/Cargo.toml");
         let command = Command::parse_from(["build", "--manifest-path", "elsewhere/Cargo.toml"]);
         let cmd = command
-            .create_cmd(&metadata.packages[0], &metadata.target_directory, &manifest)
+            .create_cmd(
+                &metadata.packages[0],
+                metadata.target_directory.as_std_path(),
+                &manifest,
+            )
             .unwrap();
         assert_eq!(cmd.manifest_path, Some(explicit));
     }

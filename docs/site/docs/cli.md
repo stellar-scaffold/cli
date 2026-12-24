@@ -100,6 +100,8 @@ Options:
 
 `build` validates `scaffold.yml` before compiling and stops if it has errors. To only compile, without creating accounts, deploying, or generating clients, use `--compile-only`, for example to build the Wasm you publish with `stellar registry`. Contracts that do not list the selected network are skipped: they are not deployed and not exported from the generated clients `index.ts`. Clients removed from `scaffold.yml` are dropped from `index.ts` on the next build.
 
+A project with no `type: workspace` contracts has nothing to compile, so `build` needs no Rust toolchain or Cargo workspace: it only generates clients for contracts that are already deployed.
+
 ## Dev Command
 
 Start development mode with hot reloading:
