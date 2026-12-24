@@ -1,4 +1,5 @@
 use clap::Parser;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify::{self, RecursiveMode, Watcher as _};
 use std::{
     env, fs,
@@ -73,15 +74,33 @@ pub struct Watcher {
     cargo_root: Arc<PathBuf>,
     /// Contract crate directories, watched with everything below them.
     packages: Arc<Vec<PathBuf>>,
+    /// The `.gitignore` of each watched directory, shallowest first.
+    ignores: Arc<Vec<Gitignore>>,
 }
 
 impl Watcher {
     pub fn new(project_root: &Path, cargo_root: &Path, packages: &[PathBuf]) -> Self {
-        Self {
+        let mut watcher = Self {
             project_root: Arc::new(canonicalize_path(project_root)),
             cargo_root: Arc::new(canonicalize_path(cargo_root)),
             packages: Arc::new(packages.iter().map(|p| canonicalize_path(p)).collect()),
-        }
+            ignores: Arc::default(),
+        };
+        // One matcher per directory, so each file's patterns are anchored to
+        // the directory holding it
+        let mut ignores: Vec<Gitignore> = watcher
+            .watches()
+            .into_iter()
+            .map(|(dir, _)| {
+                let mut builder = GitignoreBuilder::new(&dir);
+                // A directory without a `.gitignore` gets an empty matcher
+                builder.add(dir.join(".gitignore"));
+                builder.build().unwrap_or_else(|_| Gitignore::empty())
+            })
+            .collect();
+        ignores.sort_by_key(|ignore| ignore.path().components().count());
+        watcher.ignores = Arc::new(ignores);
+        watcher
     }
 
     /// Directories to watch: each root for its own files only, so build
@@ -111,6 +130,25 @@ impl Watcher {
             RecursiveMode::Recursive => path.starts_with(dir),
             RecursiveMode::NonRecursive => path.parent() == Some(dir.as_path()),
         })
+    }
+
+    /// Whether a change to `path` should rebuild: [`Self::covers`] includes
+    /// it and no `.gitignore` excludes it, such as a file a build script
+    /// writes into a crate.
+    pub fn is_watched(&self, path: &Path) -> bool {
+        self.covers(path) && !self.is_ignored(&canonicalize_path(path))
+    }
+
+    /// Whether the deepest `.gitignore` with a rule for `path` ignores it, so
+    /// a crate's rules override the root's, as in git.
+    fn is_ignored(&self, path: &Path) -> bool {
+        self.ignores
+            .iter()
+            .rev()
+            .filter(|ignore| path.starts_with(ignore.path()))
+            .map(|ignore| ignore.matched_path_or_any_parents(path, path.is_dir()))
+            .find(|m| !m.is_none())
+            .is_some_and(|m| m.is_ignore())
     }
 
     pub fn is_env_toml(&self, path: &Path) -> bool {
@@ -149,10 +187,10 @@ impl Watcher {
                         return self.is_env_toml(path);
                     }
                     if stem.eq_ignore_ascii_case("cargo") {
-                        return self.covers(path);
+                        return self.is_watched(path);
                     }
                 } else if ext.eq_ignore_ascii_case("rs") {
-                    return self.covers(path);
+                    return self.is_watched(path);
                 }
                 false
             });
@@ -486,5 +524,47 @@ mod tests {
                 (counter, RecursiveMode::Recursive),
             ]
         );
+    }
+
+    #[test]
+    fn split_layout_honours_the_cargo_roots_gitignore() {
+        let (_dir, root) = split_layout();
+        fs::write(root.join("rust/.gitignore"), "gen.rs\n").unwrap();
+        fs::write(root.join("rust/counter/src/gen.rs"), "").unwrap();
+        let watcher = Watcher::new(
+            &root.join("web"),
+            &root.join("rust"),
+            &[root.join("rust/counter")],
+        );
+
+        assert!(!triggers(&watcher, root.join("rust/counter/src/gen.rs")));
+        assert!(triggers(&watcher, root.join("rust/counter/src/lib.rs")));
+    }
+
+    #[test]
+    fn a_crates_gitignore_overrides_the_roots() {
+        let (_dir, root) = split_layout();
+        fs::write(root.join("rust/.gitignore"), "*.gen.rs\n").unwrap();
+        fs::write(root.join("rust/counter/.gitignore"), "!keep.gen.rs\n").unwrap();
+        for file in [
+            "rust/counter/src/keep.gen.rs",
+            "rust/counter/src/drop.gen.rs",
+        ] {
+            fs::write(root.join(file), "").unwrap();
+        }
+        let watcher = Watcher::new(
+            &root.join("web"),
+            &root.join("rust"),
+            &[root.join("rust/counter")],
+        );
+
+        assert!(triggers(
+            &watcher,
+            root.join("rust/counter/src/keep.gen.rs")
+        ));
+        assert!(!triggers(
+            &watcher,
+            root.join("rust/counter/src/drop.gen.rs")
+        ));
     }
 }

@@ -5404,6 +5404,7 @@ dependencies = [
  "fs_extra",
  "heck 0.5.0",
  "hex",
+ "ignore",
  "indexmap 2.14.0",
  "itertools 0.14.0",
  "libdbus-sys",
