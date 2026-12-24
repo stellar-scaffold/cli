@@ -189,6 +189,9 @@ impl Command {
         let workspace =
             self.workspace(&std::env::current_dir().map_err(Error::GettingCurrentDir)?)?;
         let (packages, manifest) = self.crates(&workspace)?;
+        if manifest.is_none() {
+            printer.infoln("No Cargo workspace found; nothing to compile");
+        }
         let workspace_root = workspace.root.as_path();
         if !workspace.is_v2() {
             self.start_development_container(workspace_root, &printer)
