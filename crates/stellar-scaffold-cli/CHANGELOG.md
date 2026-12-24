@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.35](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.34...stellar-scaffold-cli-v0.0.35) - 2026-12-24
+
+### Added
+
+- *(stellar-scaffold-cli)* build clients without a Cargo workspace ([#652](https://github.com/stellar-scaffold/cli/pull/652))
+- handle frontend-only or split layout workspaces ([#684](https://github.com/stellar-scaffold/cli/pull/684))
+
+### Fixed
+
+- *(stellar-scaffold-cli)* pass pnpm reporter flag before run ([#653](https://github.com/stellar-scaffold/cli/pull/653))
+
 ## [0.0.34](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.33...stellar-scaffold-cli-v0.0.34) - 2026-10-25
 
 ### Fixed
