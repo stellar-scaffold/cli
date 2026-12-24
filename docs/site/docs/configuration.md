@@ -30,7 +30,7 @@ contracts:
           admin: ${account.testnet-user}
 ```
 
-Machine-local settings and secrets stay out of this file. They go in `.env`, which is gitignored and also read by your frontend.
+Machine-local settings and secrets stay out of this file. They go in `app/.env`, which is gitignored and also read by your frontend.
 
 :::note
 
@@ -46,7 +46,7 @@ Projects created before `scaffold.yml` version 2 use `environments.toml` instead
 2. The default set with `stellar network use <name>`
 3. `local`
 
-The first line of build output names the network and which of these picked it. The name must be declared under `networks:`. To build against testnet, run `STELLAR_NETWORK=testnet npm start` (or `stellar scaffold build --network testnet`), or set `STELLAR_NETWORK` in the project's `.env`, which the `stellar` CLI loads; a value in your shell wins over `.env`.
+The first line of build output names the network and which of these picked it. The name must be declared under `networks:`. To build against testnet, run `STELLAR_NETWORK=testnet npm start` (or `stellar scaffold build --network testnet`), or set `STELLAR_NETWORK` in `app/.env`, which the `stellar` CLI loads; a value in your shell wins over `.env`.
 
 Generated clients are bound to the network they were built for: its passphrase and RPC URL are written into `<clients-dir>/index.ts`, and the frontend templates read the network from there. Rebuild after switching networks.
 
@@ -193,6 +193,26 @@ networks:
 ```
 
 `allow-deploy: true` on a network with the mainnet passphrase is allowed, with a warning.
+
+### Projects without Rust contracts
+
+A project that only uses contracts deployed elsewhere, such as a TypeScript-only app, doesn't need a `Cargo.toml`, a `contracts-dir` or a Rust toolchain. If no contract in `scaffold.yml` is `type: workspace`, `build` compiles nothing and generates clients for the contracts it references. Such a network also needs no `accounts`, since nothing is deployed.
+
+```yaml
+version: 2
+
+networks:
+  testnet:
+
+contracts:
+  xlm:
+    type: contract
+    source: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+    networks:
+      testnet:
+```
+
+Run `build` anywhere in the project, or pass `--project-dir`. A `workspace` contract still needs a Cargo workspace at `project.contracts-dir`, and `build` stops with an error saying where it looked if there isn't one.
 
 ### Constructor arguments
 

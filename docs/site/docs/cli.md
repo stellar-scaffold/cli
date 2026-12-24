@@ -93,10 +93,14 @@ Options:
 
 - `--network <name>`: Network from `scaffold.yml` to build for. Defaults to `STELLAR_NETWORK`, then the network set with `stellar network use`, then `local`
 - `--build-clients`: Only needed for projects still on `environments.toml`. With a version 2 [`scaffold.yml`](./configuration.md), `build` always deploys contracts and generates their clients as configured there
+- `--compile-only`: Only compile the Wasm, for the selected network, in dependency order. Skips accounts, deploys, and client generation
 - `--list` or `--ls`: List package names in order of build
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). Contracts are built from the cargo workspace at its `project.contracts-dir`, so `build` works from a frontend whose contracts live elsewhere
 - [Standard Soroban contract build options also supported]
 
-`build` validates `scaffold.yml` before compiling and stops if it has errors. To only compile, use `stellar contract build`. Contracts that do not list the selected network are skipped: they are not deployed and not exported from the generated clients `index.ts`. Clients removed from `scaffold.yml` are dropped from `index.ts` on the next build.
+`build` validates `scaffold.yml` before compiling and stops if it has errors. To only compile, without creating accounts, deploying, or generating clients, use `--compile-only`, for example to build the Wasm you publish with `stellar registry`. Contracts that do not list the selected network are skipped: they are not deployed and not exported from the generated clients `index.ts`. Clients removed from `scaffold.yml` are dropped from `index.ts` on the next build.
+
+A project with no `type: workspace` contracts has nothing to compile, so `build` needs no Rust toolchain or Cargo workspace: it only generates clients for contracts that are already deployed.
 
 ## Dev Command
 
@@ -122,7 +126,7 @@ stellar scaffold clean [options]
 
 Options:
 
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 
 Clean removes:
 
@@ -145,7 +149,7 @@ stellar scaffold doctor [options]
 Options:
 
 - `--env <name>`: Environment to diagnose in projects still on `environments.toml` (defaults to `development`, or `STELLAR_SCAFFOLD_ENV`). Ignored for version 2 projects
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 - `--json`: Emit findings as JSON instead of a report
 - `--strict`: Treat warnings as failures
 
@@ -174,11 +178,11 @@ Findings that have a single-command remedy print it on a `fix:` line beneath.
 - `scaffold.yml` exists and uses a schema version this CLI supports. For version 2, every problem `stellar scaffold config check` would report is listed under the `scaffold-yml` check
 - The `contracts-dir` and `clients-dir` directories exist
 - The running CLI satisfies the project's `engines.stellar-scaffold` constraint
-- `.env` exists when there is a `.env.example` to copy from
+- `.env` exists when there is a `.env.example` to copy from, in the project root or `app/`
 - For projects still on `environments.toml`: it parses, defines the selected environment, has a usable network, and names contracts that exist in the workspace
 - For projects still on `environments.toml`: every extension the environment lists can be found and reports a valid manifest
 
-**Network** — only for projects on `environments.toml` whose selected environment sets `run_locally = true`. These checks are skipped for version 2 projects:
+**Network** — when the project runs any network in a local container: a version 2 network with `start-container` (true by default for the local network's passphrase), or an `environments.toml` environment with `run_locally = true`. They run whichever network you're currently building for:
 
 - The Docker daemon is running, not merely installed
 - The local network's RPC endpoint reports healthy
@@ -199,11 +203,12 @@ $ stellar scaffold doctor
 ✅ contracts-dir      contracts
 ✅ clients-dir        app-lib/clients
 ✅ engine-constraint  stellar-scaffold 0.0.27
-⚠️ dot-env            .env is missing
-    fix: cp .env.example .env
+⚠️ dot-env            app/.env is missing
+    fix: cp app/.env.example app/.env
    Network
-ℹ️ docker-daemon      no environment configured
-ℹ️ localnet           no environment configured
+✅ docker-daemon      daemon is running
+✅ localnet-rpc       RPC is healthy
+✅ localnet-friendbot friendbot is up
    0 problems, 2 warnings
 ```
 
@@ -233,13 +238,13 @@ stellar scaffold config show [options]
 - `--network <name>`: Also check that this network is declared under `networks:` (defaults to `STELLAR_NETWORK` if set)
 - `--strict`: Treat warnings as failures
 - `--json`: Print diagnostics as JSON (`[]` when clean)
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 
 `config show` prints the fully resolved config for one network, in YAML: `extends` applied, built-in defaults filled in, per-network contract overrides merged, and `${env.…}`/`${network.…}` substituted. `${account.…}` references are left as written.
 
 - `--network <name>`: Network to resolve (defaults to `STELLAR_NETWORK`, then `local`)
 - `--json`: Print JSON instead of YAML
-- `--manifest-path <path>`: Path to `Cargo.toml` (defaults to the current directory)
+- `--project-dir <dir>`: Project directory holding `scaffold.yml` (defaults to the nearest one at or above the current directory). The cargo workspace is found from its `project.contracts-dir`
 
 ```bash
 $ stellar scaffold config check

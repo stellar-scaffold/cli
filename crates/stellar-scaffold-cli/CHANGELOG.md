@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.35](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.34...stellar-scaffold-cli-v0.0.35) - 2026-12-24
+
+### Added
+
+- *(stellar-scaffold-cli)* build clients without a Cargo workspace ([#652](https://github.com/stellar-scaffold/cli/pull/652))
+- handle frontend-only or split layout workspaces ([#684](https://github.com/stellar-scaffold/cli/pull/684))
+
+### Fixed
+
+- *(stellar-scaffold-cli)* pass pnpm reporter flag before run ([#653](https://github.com/stellar-scaffold/cli/pull/653))
+
+## [0.0.34](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.33...stellar-scaffold-cli-v0.0.34) - 2026-10-25
+
+### Fixed
+
+- *(generate)* don't fall back to stale OZ examples when GitHub API fails ([#649](https://github.com/stellar-scaffold/cli/pull/649))
+
+### Other
+
+- Fix --ls listing incorrect commands at the end ([#648](https://github.com/stellar-scaffold/cli/pull/648))
+
+## [0.0.33](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.32...stellar-scaffold-cli-v0.0.33) - 2026-10-25
+
+### Fixed
+
+- *(generate)* use OZ v0.8.0 examples and add their deps from crates.io ([#647](https://github.com/stellar-scaffold/cli/pull/647))
+- *(stellar-scaffold-cli)* rm e2e after `init` ([#638](https://github.com/stellar-scaffold/cli/pull/638))
+
+### Other
+
+- Revert "fix(stellar-scaffold-cli): rm e2e after `init`" ([#646](https://github.com/stellar-scaffold/cli/pull/646))
+
+## [0.0.32](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.31...stellar-scaffold-cli-v0.0.32) - 2026-10-23
+
+### Added
+
+- *(stellar-scaffold-cli)* don't write empty meta ([#640](https://github.com/stellar-scaffold/cli/pull/640))
+
+### Fixed
+
+- scaffold.yml v2 fast-follows for the 1.0 preview ([#632](https://github.com/stellar-scaffold/cli/pull/632))
+- *(cli)* use the stellar-scaffold name in help and version output ([#636](https://github.com/stellar-scaffold/cli/pull/636))
+
+## [0.0.31](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.30...stellar-scaffold-cli-v0.0.31) - 2026-10-21
+
+### Added
+
+- config-driven builds with per-checkout deployment state ([#630](https://github.com/stellar-scaffold/cli/pull/630))
+
+### Fixed
+
+- *(stellar-scaffold-cli)* expose `build --compile-only` flag ([#637](https://github.com/stellar-scaffold/cli/pull/637))
+
 ## [0.0.30](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.29...stellar-scaffold-cli-v0.0.30) - 2026-10-15
 
 ### Other

@@ -8,6 +8,7 @@
 //! - `cli_args.rs`    :: constructor `args` as stellar-cli arguments
 //! - `resolve.rs`     :: `extends` and per-network merging, cross-reference rules
 //! - `edit.rs`        :: line-based edits that keep comments and layout
+//! - `workspace.rs`   :: project root discovery and config format detection
 //!
 //! [`load`] runs the whole pipeline and never fails: every problem is a
 //! [`Diagnostic`]. Callers decide what to do with errors.
@@ -26,11 +27,15 @@ pub mod schema;
 pub mod source;
 #[cfg(test)]
 mod tests;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 
 pub use diagnostic::{Code, Diagnostic, Severity};
 pub use schema::Config;
+pub use workspace::{
+    Format, Workspace, WorkspaceArgs, cdylib_crates, declared_version, find_root, uses_env_toml,
+};
 
 /// Name of the config file at the project root.
 pub const CONFIG_FILE: &str = "scaffold.yml";
@@ -38,7 +43,7 @@ pub const CONFIG_FILE: &str = "scaffold.yml";
 /// Schema version this module reads.
 pub const SCHEMA_VERSION: u32 = 2;
 
-#[derive(thiserror::Error, Debug)]
+#[derive(thiserror::Error, Debug, Clone)]
 pub enum VersionError {
     #[error(
         "scaffold.yml is missing or has no 'version' field. \
@@ -71,6 +76,7 @@ pub fn is_valid_name(name: &str) -> bool {
 }
 
 /// The result of loading `scaffold.yml`.
+#[derive(Clone)]
 pub struct Loaded {
     /// Path of the file, for rendering diagnostics.
     pub path: PathBuf,
@@ -86,6 +92,24 @@ impl Loaded {
         self.diagnostics.iter().any(Diagnostic::is_error)
     }
 
+    /// Also require `network`, chosen by a flag or the environment, to be
+    /// declared under `networks:`. Contracts may still omit it. Nothing to
+    /// check when the file didn't parse.
+    pub fn require_network(&mut self, network: &str) {
+        let Some(config) = &self.config else { return };
+        let mut resolver = resolve::Resolver::new(config);
+        resolver.require_network(network);
+        let found = resolver.diagnostics;
+        self.diagnostics.extend(found);
+        self.sort();
+    }
+
+    /// Errors first, then in file order, for every output format.
+    fn sort(&mut self) {
+        self.diagnostics
+            .sort_by_key(|d| (d.severity, d.span.map(|s| (s.line, s.col))));
+    }
+
     /// Render every diagnostic, each followed by a blank line.
     pub fn render(&self) -> String {
         let file = self.path.file_name().map_or_else(
@@ -99,67 +123,12 @@ impl Loaded {
     }
 }
 
-/// Where a project lives and which contract crates it has.
-pub struct Workspace {
-    pub root: PathBuf,
-    /// `(package name, directory)` of every `cdylib` crate, or `None` if
-    /// cargo metadata could not be read.
-    pub crates: Option<Vec<(String, PathBuf)>>,
-}
-
-impl Workspace {
-    /// Locate the cargo workspace from `manifest_path` or the current
-    /// directory. Without cargo metadata, the manifest's directory (or the
-    /// current directory) is the root and crate checks are skipped.
-    pub fn discover(manifest_path: Option<&Path>) -> Self {
-        let mut cmd = cargo_metadata::MetadataCommand::new();
-        cmd.no_deps();
-        if let Some(path) = manifest_path {
-            cmd.manifest_path(path);
-        }
-        let Ok(metadata) = cmd.exec() else {
-            let root = manifest_path
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .or_else(|| std::env::current_dir().ok())
-                .unwrap_or_default();
-            return Self { root, crates: None };
-        };
-        Self {
-            crates: Some(cdylib_crates(&metadata)),
-            root: metadata.workspace_root.into_std_path_buf(),
-        }
-    }
-
-    /// Load and validate this workspace's `scaffold.yml`. See [`load`].
-    pub fn load(&self, selected: Option<&str>) -> Loaded {
-        load(&self.root, self.crates.as_deref(), selected)
-    }
-}
-
-/// `(package name, directory)` of every `cdylib` crate in the workspace.
-pub fn cdylib_crates(metadata: &cargo_metadata::Metadata) -> Vec<(String, PathBuf)> {
-    metadata
-        .packages
-        .iter()
-        .filter(|p| {
-            p.targets
-                .iter()
-                .any(|t| t.crate_types.iter().any(|c| c == "cdylib"))
-        })
-        .filter_map(|p| {
-            let dir = p.manifest_path.parent()?.as_std_path().to_path_buf();
-            Some((p.name.clone(), dir))
-        })
-        .collect()
-}
-
 /// Load and validate `scaffold.yml` in `root`.
 ///
-/// `crates` enables the check that `workspace` sources name real crates.
-/// `selected` additionally requires every contract to have an entry for that
-/// network.
-pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<&str>) -> Loaded {
+/// `crates` enables the check that `workspace` sources name real crates;
+/// `None` warns only when some contract has `type: workspace`. A network
+/// chosen outside the file is checked with [`Loaded::require_network`].
+pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>) -> Loaded {
     let path = root.join(CONFIG_FILE);
     let mut loaded = Loaded {
         path: path.clone(),
@@ -189,22 +158,19 @@ pub fn load(root: &Path, crates: Option<&[(String, PathBuf)]>, selected: Option<
             return loaded;
         }
     };
-    if crates.is_none() {
+    if crates.is_none() && config.uses_workspace() {
         loaded.diagnostics.push(
             Diagnostic::warning(Code::WorkspaceUnavailable, "could not read the cargo workspace; skipped checking that `workspace` crates exist")
-                .help("run from inside the project, or pass --manifest-path"),
+                .help("check that cargo is installed and `project.contracts-dir` points inside a cargo workspace"),
         );
     }
     let env = lint::Env { root, crates };
     loaded.diagnostics.extend(lint::lint(&config, &env));
     let mut resolver = resolve::Resolver::new(&config);
-    resolver.validate_all(selected);
+    resolver.validate_all();
     loaded.diagnostics.append(&mut resolver.diagnostics);
-    // Errors first, then in file order, for every output format.
-    loaded
-        .diagnostics
-        .sort_by_key(|d| (d.severity, d.span.map(|s| (s.line, s.col))));
     loaded.config = Some(config);
+    loaded.sort();
     loaded
 }
 
@@ -373,31 +339,6 @@ fn value_view(value: &schema::Value, resolve: &mut dyn FnMut(&str) -> String) ->
     }
 }
 
-/// The `version` declared by `scaffold.yml` in `root`, if any.
-pub fn declared_version(root: &Path) -> Option<u64> {
-    let source = std::fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
-    schema::declared_version(&source)
-}
-
-/// Check that `scaffold.yml` in `root` declares [`SCHEMA_VERSION`]. A project
-/// configured by the deprecated `environments.toml` passes whatever its
-/// `scaffold.yml` says, or without one.
-pub fn check_version(root: &Path) -> Result<(), VersionError> {
-    match declared_version(root) {
-        Some(v) if v == u64::from(SCHEMA_VERSION) => Ok(()),
-        _ if uses_env_toml(root) => Ok(()),
-        None => Err(VersionError::MissingVersion),
-        Some(found) => Err(VersionError::UnsupportedVersion { found }),
-    }
-}
-
-/// Whether `root` has the deprecated `environments.toml`. A version 2
-/// `scaffold.yml` takes precedence when both exist.
-pub fn uses_env_toml(root: &Path) -> bool {
-    root.join(crate::commands::build::env_toml::ENV_FILE)
-        .is_file()
-}
-
 /// The `project:` section of `scaffold.yml` in `root`. Beside the deprecated
 /// `environments.toml`, a version 1 file's `config:` directories are read
 /// instead. Defaults when the file is absent or doesn't parse; commands that
@@ -409,7 +350,7 @@ pub fn project(root: &Path) -> schema::Project {
     if let Ok(config) = schema::parse(&source) {
         return config.project;
     }
-    // A version 1 file only counts beside environments.toml, matching check_version
+    // A version 1 file only counts beside environments.toml, matching Format::detect
     if uses_env_toml(root) {
         let dirs = serde_saphyr::from_str::<LegacyFile>(&source)
             .map(|file| file.config)
