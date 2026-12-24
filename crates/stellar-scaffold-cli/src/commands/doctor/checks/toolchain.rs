@@ -44,7 +44,7 @@ impl Check for Rustc {
             )];
         };
 
-        let Some(required) = ctx.workspace_root.and_then(toolchain_channel) else {
+        let Some(required) = ctx.root().and_then(toolchain_channel) else {
             return vec![Diagnosis::ok(self.name(), Category::Toolchain, installed)];
         };
 
@@ -213,7 +213,7 @@ impl Check for NodeToolchain {
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
         // A project that declares no package manager needs no JS tooling.
-        let Some(spec) = ctx.workspace_root.and_then(PackageManagerSpec::declared) else {
+        let Some(spec) = ctx.root().and_then(PackageManagerSpec::declared) else {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Toolchain,
@@ -270,21 +270,21 @@ impl IntoVec for Diagnosis {
 mod tests {
     use super::*;
     use crate::commands::build::clients::ScaffoldEnv;
-    use crate::commands::doctor::diagnosis::{CommandRunner, FakeCommands, Severity};
+    use crate::commands::doctor::diagnosis::{
+        CommandRunner, FakeCommands, Severity, test_workspace,
+    };
     use stellar_cli::print::Print;
 
     fn context<'a>(
         commands: &'a dyn CommandRunner,
-        workspace_root: Option<&'a Path>,
+        workspace_root: Option<&Path>,
         printer: &'a Print,
     ) -> Context<'a> {
         Context {
-            workspace_root,
+            workspace: workspace_root.map(|root| test_workspace(root, &[])),
             commands,
             env: ScaffoldEnv::Development,
             environment: Ok(None),
-            package_names: Vec::new(),
-            config: None,
             printer,
         }
     }

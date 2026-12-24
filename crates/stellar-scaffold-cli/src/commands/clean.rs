@@ -1,19 +1,13 @@
-use crate::config::{self, schema::Project};
+use crate::config::{WorkspaceArgs, schema::Project};
 use crate::state::{self, State};
-use cargo_metadata::Metadata;
 use clap::Parser;
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, io, path::Path, process::Command};
 use stellar_cli::{commands::global, config::locator, print::Print};
 /// A command to clean the scaffold-generated artifacts from a project
 #[derive(Parser, Debug, Clone)]
 pub struct Cmd {
-    /// Path to Cargo.toml
-    #[arg(long)]
-    pub manifest_path: Option<PathBuf>,
+    #[command(flatten)]
+    pub workspace: WorkspaceArgs,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -38,38 +32,32 @@ impl Cmd {
         let printer = Print::new(global_args.quiet);
         printer.infoln("Starting workspace cleanup");
 
-        let cargo_meta = match &self.manifest_path {
-            Some(manifest_path) => cargo_metadata::MetadataCommand::new()
-                .manifest_path(manifest_path)
-                .no_deps()
-                .exec()
-                .unwrap(),
-            _ => cargo_metadata::MetadataCommand::new()
-                .no_deps()
-                .exec()
-                .unwrap(),
-        };
+        let workspace = self
+            .workspace
+            .workspace(&std::env::current_dir()?, &printer);
 
-        Self::clean_target_stellar(&cargo_meta, &printer)?;
+        // Without cargo nothing was compiled, so there is no target to clean
+        if let Some(target_dir) = &workspace.target_dir {
+            Self::clean_target_stellar(target_dir, &printer)?;
+        }
 
-        let workspace_root: PathBuf = cargo_meta.workspace_root.into();
-        let project = config::project(&workspace_root);
+        let workspace_root = workspace.root;
 
-        Self::clean_clients(&workspace_root, &project, &printer)?;
+        Self::clean_clients(&workspace_root, &workspace.project, &printer)?;
 
         Self::clean_state(&workspace_root, &global_args.locator, &printer)?;
 
         Ok(())
     }
 
-    fn clean_target_stellar(cargo_meta: &Metadata, printer: &Print) -> Result<(), Error> {
-        let target_dir = &cargo_meta.target_directory;
+    fn clean_target_stellar(target_dir: &Path, printer: &Print) -> Result<(), Error> {
         let stellar_dir = target_dir.join("stellar");
         if stellar_dir.exists() {
             fs::remove_dir_all(&stellar_dir)?;
         } else {
             printer.infoln(format!(
-                "Skipping target clean: {stellar_dir} does not exist"
+                "Skipping target clean: {} does not exist",
+                stellar_dir.display()
             ));
         }
         Ok(())
@@ -198,7 +186,7 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
 
-    fn create_test_workspace(temp_dir: &Path) -> PathBuf {
+    fn create_test_workspace(temp_dir: &Path) {
         let manifest_path = temp_dir.join("Cargo.toml");
         fs::write(
             &manifest_path,
@@ -217,8 +205,6 @@ crate-type = ["cdylib"]
         let src_dir = temp_dir.join("src");
         fs::create_dir_all(&src_dir).unwrap();
         fs::write(src_dir.join("lib.rs"), "// dummy lib").unwrap();
-
-        manifest_path
     }
 
     #[test]
@@ -259,18 +245,42 @@ crate-type = ["cdylib"]
         assert!(!State::path(workspace.path()).exists());
     }
 
+    /// `clean` pointed at `dir` with --project-dir.
+    fn cmd_for(dir: &Path) -> Cmd {
+        Cmd {
+            workspace: WorkspaceArgs {
+                project_dir: Some(dir.to_path_buf()),
+                ..WorkspaceArgs::default()
+            },
+        }
+    }
+
+    #[test]
+    fn clean_without_cargo_still_cleans_clients() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("scaffold.yml"), "version: 2\n").unwrap();
+        let index_path = temp_dir.path().join("app-lib/clients/index.ts");
+        fs::create_dir_all(index_path.parent().unwrap()).unwrap();
+        fs::write(&index_path, "").unwrap();
+
+        assert!(
+            cmd_for(temp_dir.path())
+                .run(&global::Args::default())
+                .is_ok()
+        );
+        assert!(!index_path.exists(), "generated index.ts should be removed");
+    }
+
     #[test]
     fn test_clean_target_stellar() {
         let global_args = global::Args::default();
         let temp_dir = TempDir::new().unwrap();
-        let manifest_path = create_test_workspace(temp_dir.path());
+        create_test_workspace(temp_dir.path());
 
         let target_stellar_path = temp_dir.path().join("target").join("stellar");
         std::fs::create_dir_all(&target_stellar_path).unwrap();
 
-        let cmd = Cmd {
-            manifest_path: Some(manifest_path),
-        };
+        let cmd = cmd_for(temp_dir.path());
         assert!(cmd.run(&global_args).is_ok());
 
         assert!(
@@ -283,7 +293,7 @@ crate-type = ["cdylib"]
     fn test_clean_binding_packages() {
         let global_args = global::Args::default();
         let temp_dir = TempDir::new().unwrap();
-        let manifest_path = create_test_workspace(temp_dir.path());
+        create_test_workspace(temp_dir.path());
 
         // Default clients_dir is `app-lib/clients` — Binding packages live here.
         let clients_path = temp_dir.path().join("app-lib").join("clients");
@@ -293,9 +303,7 @@ crate-type = ["cdylib"]
         let gitkeep_path = clients_path.join(".gitkeep");
         fs::write(&gitkeep_path, "").unwrap();
 
-        let cmd = Cmd {
-            manifest_path: Some(manifest_path),
-        };
+        let cmd = cmd_for(temp_dir.path());
 
         assert!(cmd.run(&global_args).is_ok());
 
@@ -313,7 +321,7 @@ crate-type = ["cdylib"]
     fn test_clean_clients_index() {
         let global_args = global::Args::default();
         let temp_dir = TempDir::new().unwrap();
-        let manifest_path = create_test_workspace(temp_dir.path());
+        create_test_workspace(temp_dir.path());
 
         // Default clients_dir is `app-lib/clients` — the flattened index.ts lives here.
         let clients_path = temp_dir.path().join("app-lib").join("clients");
@@ -325,9 +333,7 @@ crate-type = ["cdylib"]
         let gitkeep_path = clients_path.join(".gitkeep");
         fs::write(&gitkeep_path, "").unwrap();
 
-        let cmd = Cmd {
-            manifest_path: Some(manifest_path),
-        };
+        let cmd = cmd_for(temp_dir.path());
 
         assert!(cmd.run(&global_args).is_ok());
 

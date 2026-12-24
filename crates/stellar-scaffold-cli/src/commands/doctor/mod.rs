@@ -8,14 +8,12 @@ pub mod checks;
 pub mod diagnosis;
 pub mod report;
 
-use std::path::PathBuf;
-
 use clap::Parser;
 use stellar_cli::{commands::global, print::Print};
 
 use crate::commands::build::clients::ScaffoldEnv;
 use crate::commands::build::env_toml;
-use crate::config;
+use crate::config::WorkspaceArgs;
 use diagnosis::{Context, Severity, SystemCommands};
 
 #[derive(Parser, Debug, Clone)]
@@ -29,9 +27,8 @@ pub struct Cmd {
     )]
     pub env: ScaffoldEnv,
 
-    /// Path to Cargo.toml
-    #[arg(long)]
-    pub manifest_path: Option<PathBuf>,
+    #[command(flatten)]
+    pub workspace: WorkspaceArgs,
 
     /// Emit findings as JSON
     #[arg(long)]
@@ -54,40 +51,23 @@ impl Cmd {
     pub async fn run(&self, global_args: &global::Args) -> Result<(), Error> {
         let printer = Print::new(global_args.quiet);
 
-        // A missing workspace isn't fatal: toolchain checks still apply, and the
-        // rest report Skipped.
-        let metadata = self.cargo_metadata();
-        let workspace_root = metadata
-            .as_ref()
-            .map(|m| m.workspace_root.as_std_path().to_path_buf());
+        let workspace = self
+            .workspace
+            .workspace(&std::env::current_dir().unwrap_or_default(), &printer);
+        // Outside any project isn't fatal: toolchain checks still apply, and
+        // the rest report Skipped.
+        let workspace = workspace.is_project().then_some(workspace);
 
-        let environment = workspace_root.as_deref().map_or_else(
+        let environment = workspace.as_ref().map_or_else(
             || Ok(None),
-            |root| env_toml::Environment::get(root, &self.env),
+            |w| env_toml::Environment::get(&w.root, &self.env),
         );
 
-        let package_names = metadata
-            .as_ref()
-            .map(|m| m.packages.iter().map(|p| p.name.clone()).collect())
-            .unwrap_or_default();
-
-        // Only version 2 files go through the new validator; version 1 is
-        // still checked by `ScaffoldYml`'s legacy path.
-        let config = workspace_root
-            .as_deref()
-            .filter(|root| crate::commands::build::v2::is_v2(root))
-            .map(|root| {
-                let crates = metadata.as_ref().map(config::cdylib_crates);
-                config::load(root, crates.as_deref(), None)
-            });
-
         let ctx = Context {
-            workspace_root: workspace_root.as_deref(),
+            workspace,
             commands: &SystemCommands,
             env: self.env,
             environment,
-            package_names,
-            config,
             printer: &printer,
         };
 
@@ -111,13 +91,5 @@ impl Cmd {
         }
 
         Ok(())
-    }
-
-    fn cargo_metadata(&self) -> Option<cargo_metadata::Metadata> {
-        let mut command = cargo_metadata::MetadataCommand::new();
-        if let Some(manifest_path) = &self.manifest_path {
-            command.manifest_path(manifest_path);
-        }
-        command.no_deps().exec().ok()
     }
 }

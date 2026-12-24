@@ -1,10 +1,9 @@
 use std::error::Error;
-use std::path::Path;
 use stellar_cli::{CommandParser, commands as cli};
 
 use super::clients::ScaffoldEnv;
-use super::{env_toml, v2};
-use crate::config::{self, resolve::Resolver};
+use super::env_toml;
+use crate::config::{self, Workspace, resolve::Resolver};
 
 /// Protocol version the local network is started with. Without this, quickstart
 /// uses its default and contracts built against a newer soroban-sdk fail with
@@ -169,19 +168,21 @@ pub struct LocalNetwork {
     pub rpc_url: Option<String>,
 }
 
-/// Every network the project at `root` runs in a local container, so it
+/// Every network the project in `workspace` runs in a local container, so it
 /// needs Docker whichever network is being built right now. For a version 2
 /// project that's each network under `networks:` that starts a container;
 /// for environments.toml it's the `development` environment, the only one
 /// `build` starts a container for.
-pub fn local_networks(root: &Path) -> Vec<LocalNetwork> {
-    if v2::is_v2(root) {
-        return config::load(root, None, None)
+pub fn local_networks(workspace: &Workspace) -> Vec<LocalNetwork> {
+    if workspace.is_v2() {
+        return workspace
+            .loaded
             .config
-            .map(|config| v2_local_networks(&config))
+            .as_ref()
+            .map(v2_local_networks)
             .unwrap_or_default();
     }
-    env_toml::Environment::get(root, &ScaffoldEnv::Development)
+    env_toml::Environment::get(&workspace.root, &ScaffoldEnv::Development)
         .ok()
         .flatten()
         .and_then(|env| env_toml_local_network(&env, ScaffoldEnv::Development))
@@ -232,7 +233,7 @@ mod tests {
     fn v2_config(scaffold_yml: &str) -> config::Config {
         let dir = tempfile::TempDir::new().unwrap();
         std::fs::write(dir.path().join(config::CONFIG_FILE), scaffold_yml).unwrap();
-        config::load(dir.path(), None, None).config.unwrap()
+        config::load(dir.path(), None).config.unwrap()
     }
 
     #[test]

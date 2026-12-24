@@ -4,22 +4,19 @@
 //! environment variables beyond network selection. Exits non-zero on any
 //! error, so it can gate CI.
 
-use std::path::PathBuf;
-
 use clap::Parser;
 use stellar_cli::{commands::global, print::Print};
 
-use crate::config::{self, NETWORK_ENV, Severity, Workspace};
+use crate::config::{self, NETWORK_ENV, Severity, WorkspaceArgs};
 
 #[derive(Parser, Debug, Clone)]
 pub struct Cmd {
-    /// Also require every contract to have an entry for this network
+    /// Also require this network to be declared under `networks:`
     #[arg(long, env = NETWORK_ENV)]
     pub network: Option<String>,
 
-    /// Path to Cargo.toml
-    #[arg(long)]
-    pub manifest_path: Option<PathBuf>,
+    #[command(flatten)]
+    pub workspace: WorkspaceArgs,
 
     /// Emit diagnostics as JSON
     #[arg(long)]
@@ -41,8 +38,13 @@ pub enum Error {
 impl Cmd {
     pub fn run(&self, global_args: &global::Args) -> Result<(), Error> {
         let printer = Print::new(global_args.quiet);
-        let workspace = Workspace::discover(self.manifest_path.as_deref());
-        let loaded = workspace.load(self.network.as_deref());
+        let workspace = self
+            .workspace
+            .workspace(&std::env::current_dir().unwrap_or_default(), &printer);
+        let mut loaded = workspace.loaded;
+        if let Some(network) = &self.network {
+            loaded.require_network(network);
+        }
 
         if self.json {
             println!("{}", serde_json::to_string_pretty(&loaded.diagnostics)?);

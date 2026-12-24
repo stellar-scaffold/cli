@@ -373,11 +373,13 @@ impl Cmd {
                 plan: None,
                 env: Some(build::clients::ScaffoldEnv::Development),
                 workspace_root: Some(self.workspace_path.clone()),
+                target_dir: None,
                 out_dir: None,
                 global_args: Some(global_args.clone()),
                 extensions: vec![],
                 compile_ctx: None,
             },
+            project_dir: Some(self.workspace_path.clone()),
             build: stellar_cli::commands::contract::build::Cmd {
                 manifest_path: None,
                 package: None,
@@ -406,9 +408,7 @@ impl Cmd {
     }
 
     fn get_constructor_args(&self, contract_name: &str) -> Result<Option<String>, Error> {
-        // Get the WASM file path
-        let target_dir = self.workspace_path.join("target");
-        let wasm_path = stellar_build::stellar_wasm_out_file(&target_dir, contract_name);
+        let wasm_path = wasm_file(&self.workspace_path, contract_name);
 
         if !wasm_path.exists() {
             return Err(Error::WasmFileNotFound(contract_name.to_string()));
@@ -431,5 +431,44 @@ impl Cmd {
         }
 
         Ok(())
+    }
+}
+
+/// Where `build` left `contract_name`'s Wasm: in cargo's target directory,
+/// which `.cargo/config.toml` or `CARGO_TARGET_DIR` may move out of
+/// `workspace_path`.
+fn wasm_file(workspace_path: &Path, contract_name: &str) -> PathBuf {
+    let target_dir = crate::config::Workspace::at(workspace_path, None)
+        .target_dir
+        .unwrap_or_else(|| workspace_path.join("target"));
+    stellar_build::stellar_wasm_out_file(&target_dir, contract_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wasm_file;
+
+    #[test]
+    fn wasm_is_read_from_cargos_configured_target_dir() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"counter\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\ntarget-dir = \"out\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            wasm_file(&root, "counter"),
+            stellar_build::stellar_wasm_out_file(&root.join("out"), "counter")
+        );
     }
 }

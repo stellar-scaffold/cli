@@ -176,16 +176,11 @@ impl<'c> Resolver<'c> {
     }
 
     /// Validate every declared network and every contract on every network it
-    /// lists. With `selected`, also require each contract to support it.
-    pub fn validate_all(&mut self, selected: Option<&str>) {
+    /// lists.
+    pub fn validate_all(&mut self) {
         let config = self.config;
         for name in config.networks.keys() {
             self.network(name);
-        }
-        if let Some(sel) = selected
-            && !config.networks.contains_key(sel)
-        {
-            self.unknown_network(sel, None);
         }
         self.check_export_collisions();
         for (key, def) in config.contracts.iter() {
@@ -357,6 +352,14 @@ impl<'c> Resolver<'c> {
                 .at(def.allow_http.as_ref().map_or(key, span))
                 .help("make sure this is intended; requests and signed transactions are sent unencrypted"),
             );
+        }
+    }
+
+    /// Require `name`, a network chosen outside the file, to be declared
+    /// under `networks:`.
+    pub fn require_network(&mut self, name: &str) {
+        if !self.config.networks.contains_key(name) {
+            self.unknown_network(name, None);
         }
     }
 

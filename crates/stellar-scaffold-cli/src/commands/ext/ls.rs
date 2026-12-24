@@ -1,9 +1,9 @@
-use cargo_metadata::MetadataCommand;
 use clap::Parser;
 use stellar_cli::print::Print;
 
 use crate::commands::build::clients::ScaffoldEnv;
 use crate::commands::build::env_toml;
+use crate::config::{self, WorkspaceArgs};
 use crate::extension::{ExtensionListStatus, list};
 
 const H_NAME: &str = "NAME";
@@ -13,19 +13,24 @@ const H_HOOKS: &str = "HOOKS";
 
 #[derive(Parser, Debug)]
 pub struct Cmd {
-    /// Scaffold environment whose extension list to inspect.
+    /// Scaffold environment whose extension list to inspect. Only read from
+    /// the deprecated environments.toml; scaffold.yml lists one set for every
+    /// network
     #[arg(
         env = "STELLAR_SCAFFOLD_ENV",
         value_enum,
         default_value = "development"
     )]
     pub env: ScaffoldEnv,
+
+    #[command(flatten)]
+    pub workspace: WorkspaceArgs,
 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     #[error(transparent)]
-    Metadata(#[from] cargo_metadata::Error),
+    Io(#[from] std::io::Error),
     #[error(transparent)]
     Env(#[from] env_toml::Error),
 }
@@ -34,26 +39,33 @@ impl Cmd {
     pub fn run(&self, global_args: &stellar_cli::commands::global::Args) -> Result<(), Error> {
         let printer = Print::new(global_args.quiet);
 
-        let metadata = MetadataCommand::new().no_deps().exec()?;
-        let workspace_root = metadata.workspace_root.as_std_path();
-
-        let Some(current_env) = env_toml::Environment::get(workspace_root, &self.env)? else {
+        let workspace = self
+            .workspace
+            .workspace(&std::env::current_dir()?, &printer);
+        if !workspace.is_project() {
             printer.warnln(format!(
-                "No environments.toml found or no {:?} environment configured.",
-                self.env
-            ));
-            return Ok(());
-        };
-
-        if current_env.extensions.is_empty() {
-            printer.infoln(format!(
-                "No extensions configured for the {:?} environment.",
-                self.env
+                "Not in a project: no {} found here or above.",
+                config::CONFIG_FILE
             ));
             return Ok(());
         }
 
-        let entries = list(&current_env.extensions);
+        let extensions = workspace.extensions(&self.env)?;
+        if extensions.is_empty() {
+            match workspace.format {
+                Ok(config::Format::EnvToml) => printer.infoln(format!(
+                    "No extensions configured for the {:?} environment.",
+                    self.env
+                )),
+                _ => printer.infoln(format!(
+                    "No extensions configured in {}.",
+                    config::CONFIG_FILE
+                )),
+            }
+            return Ok(());
+        }
+
+        let entries = list(&extensions);
 
         // Compute column widths (at least as wide as the header label).
         let name_w = entries

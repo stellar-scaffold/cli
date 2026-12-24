@@ -26,6 +26,18 @@ pub const VERSION: u32 = 1;
 /// whose `.gitignore` doesn't list it.
 const GITIGNORE: &str = "# Machine-local Scaffold state, created by `stellar scaffold build`\n*\n";
 
+/// Create [`DIR`] in `root` with a `.gitignore` covering everything in it,
+/// returning its path. Anything Scaffold keeps there stays out of git.
+pub fn create_dir(root: &Path) -> std::io::Result<PathBuf> {
+    let dir = root.join(DIR);
+    fs::create_dir_all(&dir)?;
+    let gitignore = dir.join(".gitignore");
+    if !gitignore.exists() {
+        fs::write(gitignore, GITIGNORE)?;
+    }
+    Ok(dir)
+}
+
 /// Longest name stellar-cli accepts for an alias.
 const MAX_ALIAS_LEN: usize = 250;
 
@@ -114,12 +126,7 @@ impl State {
     /// first. Written to a temporary file and renamed, so an interrupted
     /// build never leaves a half-written file behind.
     pub fn save(&self, root: &Path) -> Result<(), Error> {
-        let dir = root.join(DIR);
-        fs::create_dir_all(&dir)?;
-        let gitignore = dir.join(".gitignore");
-        if !gitignore.exists() {
-            fs::write(gitignore, GITIGNORE)?;
-        }
+        create_dir(root)?;
         let path = Self::path(root);
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(self)?))?;
@@ -256,6 +263,14 @@ mod tests {
     fn save_ignores_its_own_directory() {
         let dir = tempfile::tempdir().unwrap();
         State::default().save(dir.path()).unwrap();
+        let gitignore = fs::read_to_string(dir.path().join(DIR).join(".gitignore")).unwrap();
+        assert!(gitignore.lines().any(|line| line == "*"));
+    }
+
+    #[test]
+    fn create_dir_ignores_its_own_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(create_dir(dir.path()).unwrap(), dir.path().join(DIR));
         let gitignore = fs::read_to_string(dir.path().join(DIR).join(".gitignore")).unwrap();
         assert!(gitignore.lines().any(|line| line == "*"));
     }

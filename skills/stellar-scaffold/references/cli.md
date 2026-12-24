@@ -24,9 +24,9 @@ Network selection, wherever a command takes `--network`: the flag, else `STELLAR
 
 | Command | Purpose | Key arguments |
 |---|---|---|
-| `build` | Compile every `cdylib` crate in dependency order, resolve each contract dependency for the network, and generate clients | `--network <NAME>`, `--compile-only`, `--package <NAME>`, `--manifest-path <PATH>`, `--profile <NAME>` (default `release`), `--out-dir <DIR>`, `--features`, `--all-features`, `--no-default-features`, `--locked`, `--optimize[=false]`, `--meta <KEY=VALUE>`, `--list/--ls`, `--print-commands-only` |
+| `build` | Compile every `cdylib` crate in dependency order, resolve each contract dependency for the network, and generate clients | `--network <NAME>`, `--compile-only`, `--package <NAME>`, `--project-dir <DIR>`, `--manifest-path <PATH>`, `--profile <NAME>` (default `release`), `--out-dir <DIR>`, `--features`, `--all-features`, `--no-default-features`, `--locked`, `--optimize[=false]`, `--meta <KEY=VALUE>`, `--list/--ls`, `--print-commands-only` |
 | `watch` | `build`, then rebuild on any change to a contract or `scaffold.yml` (redeploying only on networks that allow it, normally `local`) | Same as `build`. The project's `npm run dev` runs `stellar scaffold watch` |
-| `clean` | Remove Scaffold-generated artifacts | `--manifest-path <PATH>` |
+| `clean` | Remove Scaffold-generated artifacts | `--project-dir <DIR>` |
 
 `build` is the default way to compile, even when you only want Wasm: it builds crates in dependency order, which `stellar contract build` does not. The selected network also matters at compile time, because contracts that use `stellar_registry::import_contract!` compile to different Wasm per network.
 
@@ -45,10 +45,10 @@ If one contract fails, the rest still resolve and export, then the build exits n
 
 | Command | Purpose | Key arguments |
 |---|---|---|
-| `config check` | Validate `scaffold.yml`; exit non-zero on errors | `--network <NAME>` (also check that it's declared), `--strict` (fail on warnings), `--json`, `--manifest-path` |
-| `config show` | Print the fully resolved config for one network | `--network <NAME>` (default `STELLAR_NETWORK`, then `local`), `--json` (else YAML), `--manifest-path` |
-| `doctor` | Check toolchain, project, and local network | `--json`, `--strict`, `--manifest-path`, `--env <ENV>` (legacy projects only) |
-| `ext ls` | List configured extensions and their hooks | `[ENV]` (legacy projects only) |
+| `config check` | Validate `scaffold.yml`; exit non-zero on errors | `--network <NAME>` (also check that it's declared), `--strict` (fail on warnings), `--json`, `--project-dir <DIR>` |
+| `config show` | Print the fully resolved config for one network | `--network <NAME>` (default `STELLAR_NETWORK`, then `local`), `--json` (else YAML), `--project-dir <DIR>` |
+| `doctor` | Check toolchain, project, and local network | `--json`, `--strict`, `--project-dir <DIR>`, `--env <ENV>` (legacy projects only) |
+| `ext ls` | List configured extensions and their hooks | `[ENV]` (legacy projects only), `--project-dir <DIR>` |
 
 `config check` makes no network calls and reads no keys, so it is safe in CI. Each diagnostic has a code (e.g. `unknown-key`, `crate-not-found`, `unknown-account`, `deploy-not-allowed`), the line, and a suggested fix. `--json` prints `[]` when clean.
 

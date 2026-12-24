@@ -27,15 +27,16 @@ impl Check for ScaffoldYml {
     }
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
-        let Some(root) = ctx.workspace_root else {
+        let Some(workspace) = &ctx.workspace else {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Project,
-                "not in a Cargo workspace",
+                "not in a project",
             )];
         };
+        let root = workspace.root.as_path();
 
-        if let Some(loaded) = &ctx.config {
+        if let Some(loaded) = ctx.config() {
             return config_diagnoses(self.name(), root, loaded);
         }
         // Version 2 files are loaded and reported above, so passing here means
@@ -44,8 +45,8 @@ impl Check for ScaffoldYml {
         // Matched per variant rather than reusing the error text, which is too
         // long for one report line. The fix carries the migration link instead.
         let current = config::SCHEMA_VERSION;
-        let version = match config::check_version(root) {
-            Ok(()) => Diagnosis::warn(
+        let version = match &workspace.format {
+            Ok(_) => Diagnosis::warn(
                 self.name(),
                 Category::Project,
                 format!("configured by the deprecated {ENV_FILE}"),
@@ -69,7 +70,7 @@ impl Check for ScaffoldYml {
             .with_fix(format!("see {MIGRATION_URL}")),
         };
 
-        let project = config::project(root);
+        let project = &workspace.project;
         vec![
             version,
             dir_exists(
@@ -122,12 +123,24 @@ fn config_diagnoses(name: &'static str, root: &Path, loaded: &config::Loaded) ->
         });
     }
     if let Some(config) = &loaded.config {
-        findings.push(dir_exists(
-            "contracts-dir",
-            root,
-            &config.project.contracts_dir,
-            "create it, or point project.contracts-dir at the right path",
-        ));
+        let contracts_dir = &config.project.contracts_dir;
+        // Only `workspace` contracts read `contracts-dir`
+        findings.push(
+            if config.uses_workspace() || root.join(contracts_dir).is_dir() {
+                dir_exists(
+                    "contracts-dir",
+                    root,
+                    contracts_dir,
+                    "create it, or point project.contracts-dir at the right path",
+                )
+            } else {
+                Diagnosis::skipped(
+                    "contracts-dir",
+                    Category::Project,
+                    "no `workspace` contracts use it",
+                )
+            },
+        );
         findings.push(dir_exists(
             "clients-dir",
             root,
@@ -164,11 +177,11 @@ impl Check for EngineConstraint {
     }
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
-        let Some(root) = ctx.workspace_root else {
+        let Some(root) = ctx.root() else {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Project,
-                "not in a Cargo workspace",
+                "not in a project",
             )];
         };
 
@@ -213,7 +226,7 @@ impl Check for DotEnv {
     }
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
-        let Some(root) = ctx.workspace_root else {
+        let Some(root) = ctx.root() else {
             return vec![skipped_no_workspace(self.name())];
         };
 
@@ -265,7 +278,7 @@ impl Check for EnvironmentsToml {
     }
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
-        if ctx.workspace_root.is_none() {
+        if ctx.workspace.is_none() {
             return vec![skipped_no_workspace(self.name())];
         }
 
@@ -296,7 +309,7 @@ impl Check for EnvironmentsToml {
         )];
 
         findings.push(network_diagnosis(&env.network));
-        findings.extend(contract_diagnoses(env, &ctx.package_names));
+        findings.extend(contract_diagnoses(env, &ctx.crate_names()));
         findings
     }
 }
@@ -362,7 +375,7 @@ fn normalize(name: &str) -> String {
     name.replace('-', "_")
 }
 
-/// Reports extensions the current environment lists but cannot run.
+/// Reports extensions the project lists but cannot run.
 pub struct Extensions;
 
 #[async_trait::async_trait]
@@ -376,19 +389,13 @@ impl Check for Extensions {
     }
 
     async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
-        if ctx.workspace_root.is_none() {
+        let Some(workspace) = &ctx.workspace else {
             return vec![skipped_no_workspace(self.name())];
-        }
-
-        let Some(env) = ctx.environment() else {
-            return vec![Diagnosis::skipped(
-                self.name(),
-                Category::Project,
-                format!("no {ENV_FILE}"),
-            )];
         };
 
-        if env.extensions.is_empty() {
+        // A malformed environments.toml is reported by `EnvironmentsToml`
+        let extensions = workspace.extensions(&ctx.env).unwrap_or_default();
+        if extensions.is_empty() {
             return vec![Diagnosis::skipped(
                 self.name(),
                 Category::Project,
@@ -396,7 +403,7 @@ impl Check for Extensions {
             )];
         }
 
-        list_extensions(&env.extensions)
+        list_extensions(&extensions)
             .into_iter()
             .map(|entry| {
                 let name = entry.name;
@@ -424,37 +431,34 @@ impl Check for Extensions {
 }
 
 fn skipped_no_workspace(name: &'static str) -> Diagnosis {
-    Diagnosis::skipped(name, Category::Project, "not in a Cargo workspace")
+    Diagnosis::skipped(name, Category::Project, "not in a project")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::build::clients::ScaffoldEnv;
-    use crate::commands::doctor::diagnosis::{NO_COMMANDS, Severity};
+    use crate::commands::doctor::diagnosis::{NO_COMMANDS, Severity, test_workspace};
     use stellar_cli::print::Print;
 
-    fn context<'a>(workspace_root: Option<&'a Path>, printer: &'a Print) -> Context<'a> {
+    /// A context for the project at `workspace_root`, as its files are now.
+    fn context<'a>(workspace_root: Option<&Path>, printer: &'a Print) -> Context<'a> {
         Context {
-            workspace_root,
+            workspace: workspace_root.map(|root| test_workspace(root, &[])),
             commands: &*NO_COMMANDS,
             env: ScaffoldEnv::Development,
             environment: Ok(None),
-            package_names: Vec::new(),
-            config: None,
             printer,
         }
     }
 
     /// A context whose environment is parsed from `environments.toml` in `root`.
-    fn context_with_env<'a>(root: &'a Path, packages: &[&str], printer: &'a Print) -> Context<'a> {
+    fn context_with_env<'a>(root: &Path, packages: &[&str], printer: &'a Print) -> Context<'a> {
         Context {
-            workspace_root: Some(root),
+            workspace: Some(test_workspace(root, packages)),
             commands: &*NO_COMMANDS,
             env: ScaffoldEnv::Development,
             environment: env_toml::Environment::get(root, &ScaffoldEnv::Development),
-            package_names: packages.iter().map(ToString::to_string).collect(),
-            config: None,
             printer,
         }
     }
@@ -514,10 +518,25 @@ mod tests {
     /// A context carrying a version 2 `scaffold.yml` loaded from `root`.
     fn context_with_config<'a>(root: &'a Path, yaml: &str, printer: &'a Print) -> Context<'a> {
         std::fs::write(root.join(CONFIG_FILE), yaml).unwrap();
-        Context {
-            config: Some(config::load(root, Some(&[]), None)),
-            ..context(Some(root), printer)
-        }
+        context(Some(root), printer)
+    }
+
+    #[tokio::test]
+    async fn scaffold_yml_v2_skips_a_missing_contracts_dir_nothing_uses() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let unused = "version: 2\nnetworks:\n  local: {}\n";
+        let used = "version: 2\nnetworks:\n  local: {}\ncontracts:\n  c:\n    type: workspace\n    source: counter\n";
+        let printer = Print::new(true);
+
+        let findings = ScaffoldYml
+            .run(&context_with_config(dir.path(), unused, &printer))
+            .await;
+        assert_eq!(severity_of(&findings, "contracts-dir"), Severity::Skipped);
+
+        let findings = ScaffoldYml
+            .run(&context_with_config(dir.path(), used, &printer))
+            .await;
+        assert_eq!(severity_of(&findings, "contracts-dir"), Severity::Warn);
     }
 
     #[tokio::test]
@@ -797,6 +816,24 @@ development.extensions = ["definitely-not-installed"]
         let printer = Print::new(true);
         let findings = Extensions
             .run(&context_with_env(dir.path(), &[], &printer))
+            .await;
+
+        let finding = findings.first().unwrap();
+        assert_eq!(finding.severity, Severity::Warn);
+        assert!(
+            finding.message.contains("definitely-not-installed"),
+            "got: {}",
+            finding.message
+        );
+    }
+
+    #[tokio::test]
+    async fn extensions_reads_a_version_2_scaffold_yml() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let yaml = "version: 2\nnetworks:\n  local: {}\nextensions:\n  definitely-not-installed:\n";
+        let printer = Print::new(true);
+        let findings = Extensions
+            .run(&context_with_config(dir.path(), yaml, &printer))
             .await;
 
         let finding = findings.first().unwrap();
