@@ -434,11 +434,21 @@ fn version_errors_give_working_advice_and_live_links() {
             .find_map(|w| w.strip_prefix("https://stellarscaffold.org/docs/"))
             .expect("the message links to the docs site")
             .trim_end_matches('.');
-        let page = url.split_once('#').map_or(url, |(page, _)| page);
+        let (page, anchor) = url.split_once('#').expect("the link names a section");
         let file = docs.join(page).with_extension("md");
+        let source = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+            panic!(
+                "`{url}` linked from `{message}` has no page at `{}`: {e}",
+                file.display()
+            )
+        });
+        // An explicit heading ID keeps the anchor stable if the heading is reworded.
+        let id = format!("{{#{anchor}}}");
         assert!(
-            file.is_file(),
-            "`{url}` linked from `{message}` has no page at `{}`",
+            source
+                .lines()
+                .any(|l| l.starts_with('#') && l.trim_end().ends_with(&id)),
+            "`{url}` linked from `{message}` needs a heading ending in `{id}` in `{}`",
             file.display()
         );
     }

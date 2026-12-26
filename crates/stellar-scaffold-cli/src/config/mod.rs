@@ -48,12 +48,12 @@ pub enum VersionError {
     #[error(
         "scaffold.yml is missing or has no 'version' field. \
          Add 'version: {SCHEMA_VERSION}' at the top. \
-         See https://stellarscaffold.org/docs/configuration#legacy-environmentstoml for details."
+         See https://stellarscaffold.org/docs/configuration#legacy-config for details."
     )]
     MissingVersion,
     #[error(
         "scaffold.yml uses schema version {found}, but this CLI supports version {SCHEMA_VERSION}. \
-         See https://stellarscaffold.org/docs/configuration#legacy-environmentstoml for migration instructions."
+         See https://stellarscaffold.org/docs/configuration#legacy-config for migration instructions."
     )]
     UnsupportedVersion { found: u64 },
 }
