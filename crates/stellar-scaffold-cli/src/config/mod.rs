@@ -43,17 +43,21 @@ pub const CONFIG_FILE: &str = "scaffold.yml";
 /// Schema version this module reads.
 pub const SCHEMA_VERSION: u32 = 2;
 
+/// Docs section on moving an older project to [`SCHEMA_VERSION`], linked from
+/// every error and `doctor` fix about the schema version.
+pub const MIGRATION_URL: &str = "https://stellarscaffold.org/docs/configuration#legacy-config";
+
 #[derive(thiserror::Error, Debug, Clone)]
 pub enum VersionError {
     #[error(
         "scaffold.yml is missing or has no 'version' field. \
          Add 'version: {SCHEMA_VERSION}' at the top. \
-         See https://github.com/stellar-scaffold/cli/blob/main/crates/stellar-scaffold-cli/CHANGELOG.md for details."
+         See {MIGRATION_URL} for details."
     )]
     MissingVersion,
     #[error(
         "scaffold.yml uses schema version {found}, but this CLI supports version {SCHEMA_VERSION}. \
-         See https://github.com/stellar-scaffold/cli/blob/main/crates/stellar-scaffold-cli/CHANGELOG.md for migration instructions."
+         See {MIGRATION_URL} for migration instructions."
     )]
     UnsupportedVersion { found: u64 },
 }

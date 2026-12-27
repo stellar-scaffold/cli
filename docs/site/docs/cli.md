@@ -70,7 +70,7 @@ The upgrade command:
 
 - Validates the existing workspace (requires `Cargo.toml` and `contracts/` directory)
 - Downloads and integrates the frontend template
-- Generates `environments.toml` with discovered contracts. This is the legacy config format; see [Configuration](./configuration.md#legacy-environmentstoml) to move it to `scaffold.yml` version 2
+- Generates `environments.toml` with discovered contracts. This is the legacy config format; see [Configuration](./configuration.md#legacy-config) to move it to `scaffold.yml` version 2
 - Analyzes contracts for constructor arguments and prompts for configuration
 - Preserves all existing contract code and project structure
 - Adds development tools and configurations

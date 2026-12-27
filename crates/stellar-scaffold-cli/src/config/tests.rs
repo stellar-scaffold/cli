@@ -409,8 +409,8 @@ fn workspace_reads_project_dirs_from_either_format() {
 
 /// The version errors must give advice that works and links that resolve
 /// (#607): adding the line `MissingVersion` suggests to a version-less
-/// `scaffold.yml` makes `Format::detect` see version 2, and the repository
-/// link in each message points at a file that exists in this checkout.
+/// `scaffold.yml` makes it load without errors, and the docs link in
+/// each message points at a page that exists in `docs/site/docs/`.
 #[test]
 fn version_errors_give_working_advice_and_live_links() {
     let missing = VersionError::MissingVersion.to_string();
@@ -418,25 +418,42 @@ fn version_errors_give_working_advice_and_live_links() {
         .split('\'')
         .find(|s| s.starts_with("version: "))
         .expect("MissingVersion names the line to add");
-    let fixed = write_config(&format!("{line}\nnetworks: {{}}\n"));
-    assert!(
-        matches!(Format::detect(fixed.path()), Ok(Format::V2)),
-        "following `{missing}` must give a valid scaffold.yml"
-    );
+    // A project with no scaffold.yml at all, and one whose file lacks `version`.
+    for rest in ["", "networks:\n  local: {}\n"] {
+        let (_dir, loaded) = load_str(&format!("{line}\n{rest}"), None);
+        assert!(
+            !loaded.has_errors(),
+            "following `{missing}` must give a valid scaffold.yml:\n{}",
+            loaded.render()
+        );
+    }
 
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/site/docs");
     for message in [
         missing,
         VersionError::UnsupportedVersion { found: 1 }.to_string(),
     ] {
-        let path = message
+        let url = message
             .split_whitespace()
-            .find_map(|w| w.strip_prefix("https://github.com/stellar-scaffold/cli/blob/main/"))
-            .expect("the message links into this repository")
+            .find_map(|w| w.strip_prefix("https://stellarscaffold.org/docs/"))
+            .expect("the message links to the docs site")
             .trim_end_matches('.');
+        let (page, anchor) = url.split_once('#').expect("the link names a section");
+        let file = docs.join(page).with_extension("md");
+        let source = std::fs::read_to_string(&file).unwrap_or_else(|e| {
+            panic!(
+                "`{url}` linked from `{message}` has no page at `{}`: {e}",
+                file.display()
+            )
+        });
+        // An explicit heading ID keeps the anchor stable if the heading is reworded.
+        let id = format!("{{#{anchor}}}");
         assert!(
-            workspace.join(path).is_file(),
-            "`{path}` linked from `{message}` does not exist"
+            source
+                .lines()
+                .any(|l| l.starts_with('#') && l.trim_end().ends_with(&id)),
+            "`{url}` linked from `{message}` needs a heading ending in `{id}` in `{}`",
+            file.display()
         );
     }
 }

@@ -34,7 +34,7 @@ Machine-local settings and secrets stay out of this file. They go in `app/.env`,
 
 :::note
 
-Projects created before `scaffold.yml` version 2 use `environments.toml` instead. `build` and `watch` still read it as long as the project has an `environments.toml` and no version 2 `scaffold.yml`. See [Legacy: `environments.toml`](#legacy-environmentstoml) below.
+Projects created before `scaffold.yml` version 2 use `environments.toml` instead. `build` and `watch` still read it as long as the project has an `environments.toml` and no version 2 `scaffold.yml`. See [Legacy: `environments.toml`](#legacy-config) below.
 
 :::
 
@@ -293,7 +293,7 @@ stellar scaffold config show --network testnet   # print the fully resolved conf
 | `STELLAR_SCAFFOLD_ENV` | Ignored, with a warning. Only read by projects still on `environments.toml` |
 | Anything referenced by `${env.…}` | Read at build time |
 
-## Legacy: `environments.toml`
+## Legacy: `environments.toml` {#legacy-config}
 
 Projects with an `environments.toml` and no version 2 `scaffold.yml` keep their networks, accounts and contracts in `environments.toml`, keyed by environment (`development`, `testing`, `staging`, `production`) and selected with `STELLAR_SCAFFOLD_ENV`.
 

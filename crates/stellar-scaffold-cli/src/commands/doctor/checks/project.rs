@@ -5,12 +5,8 @@ use crate::commands::check_engine_constraint;
 use crate::commands::doctor::diagnosis::{Category, Check, Context, Diagnosis};
 use crate::commands::setup::DOT_ENV_DIRS;
 use crate::commands::{EngineConstraintError, version};
-use crate::config::{self, CONFIG_FILE};
+use crate::config::{self, CONFIG_FILE, MIGRATION_URL};
 use crate::extension::{ExtensionListStatus, list as list_extensions};
-
-/// Where the schema-version fixes point for migration instructions.
-const MIGRATION_URL: &str =
-    "https://github.com/stellar-scaffold/cli/blob/main/crates/stellar-scaffold-cli/CHANGELOG.md";
 
 /// Validates `scaffold.yml`: the full config for version 2, otherwise whether
 /// the project falls back to `environments.toml`, and the default directories.
@@ -519,6 +515,33 @@ mod tests {
     fn context_with_config<'a>(root: &'a Path, yaml: &str, printer: &'a Print) -> Context<'a> {
         std::fs::write(root.join(CONFIG_FILE), yaml).unwrap();
         context(Some(root), printer)
+    }
+
+    #[tokio::test]
+    async fn scaffold_yml_version_fixes_link_the_migration_guide() {
+        let printer = Print::new(true);
+        for (yaml, with_env_toml) in [
+            ("networks: {}\n", false),
+            ("version: 1\n", false),
+            ("version: 1\n", true),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            if with_env_toml {
+                write_env_toml(dir.path(), "");
+            }
+            let findings = ScaffoldYml
+                .run(&context_with_config(dir.path(), yaml, &printer))
+                .await;
+
+            let fix = findings
+                .iter()
+                .find(|d| d.name == "scaffold-yml")
+                .and_then(|d| d.fix.as_deref());
+            assert!(
+                fix.is_some_and(|f| f.contains(config::MIGRATION_URL)),
+                "{yaml:?} (environments.toml: {with_env_toml}) gave fix {fix:?}"
+            );
+        }
     }
 
     #[tokio::test]
