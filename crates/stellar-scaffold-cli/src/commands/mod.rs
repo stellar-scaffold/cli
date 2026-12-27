@@ -187,10 +187,13 @@ impl PackageManagerSpec {
     }
 
     // "pnpm@9.6.0" → PackageManagerSpec { kind: Pnpm, version: Some("9.6.0") }
+    // Corepack's integrity hash ("pnpm@9.6.0+sha512.<hash>") is dropped.
     fn parse_package_manager_field(value: &str) -> Self {
         let mut parts = value.split('@');
         let name = parts.next().unwrap_or(value);
-        let version = parts.next().map(std::string::ToString::to_string);
+        let version = parts
+            .next()
+            .map(|v| v.split('+').next().unwrap_or(v).to_string());
 
         let kind = match name {
             "pnpm" => PackageManager::Pnpm,
