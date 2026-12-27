@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.36](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.35...stellar-scaffold-cli-v0.0.36) - 2026-12-27
+
+### Added
+
+- add test/mainnet registry source ([#689](https://github.com/stellar-scaffold/cli/pull/689))
+
+### Fixed
+
+- link version errors and doctor to the docs migration guide ([#688](https://github.com/stellar-scaffold/cli/pull/688))
+- link workspace packages in generated pnpm-workspace.yml ([#658](https://github.com/stellar-scaffold/cli/pull/658))
+
+### Other
+
+- *(config)* check version errors give working advice and live links ([#635](https://github.com/stellar-scaffold/cli/pull/635))
+
 ## [0.0.35](https://github.com/stellar-scaffold/cli/compare/stellar-scaffold-cli-v0.0.34...stellar-scaffold-cli-v0.0.35) - 2026-12-24
 
 ### Added
