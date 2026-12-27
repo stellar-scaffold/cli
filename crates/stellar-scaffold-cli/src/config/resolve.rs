@@ -14,6 +14,10 @@ use super::interpolate::{self, Segment};
 use super::schema::{Config, ContractSettings, NetworkDef, SpannedMap, Value};
 use super::source::SourceType;
 
+/// Points the `stellar registry` CLI at a Registry contract other than the
+/// verified one, such as one deployed to a local network.
+pub const REGISTRY_CONTRACT_ID_ENV: &str = "STELLAR_REGISTRY_CONTRACT_ID";
+
 /// Longest allowed `extends` chain, counted in hops.
 const MAX_EXTENDS_DEPTH: usize = 3;
 
@@ -101,6 +105,16 @@ impl Network {
             ]
             .contains(&p)
         })
+    }
+
+    /// Whether Registry names can be looked up here. The verified Registry
+    /// is only deployed on testnet and mainnet, unless
+    /// [`REGISTRY_CONTRACT_ID_ENV`] names another. A passphrase from the
+    /// environment is given the benefit of the doubt.
+    fn has_registry(&self) -> bool {
+        self.literal_passphrase()
+            .is_none_or(|p| [passphrase::TESTNET, passphrase::MAINNET].contains(&p))
+            || std::env::var_os(REGISTRY_CONTRACT_ID_ENV).is_some()
     }
 
     fn is_local(&self) -> bool {
@@ -533,6 +547,9 @@ impl<'c> Resolver<'c> {
                 self.unknown_network(&from.value, Some(span(from)));
             }
         }
+        if ty.value.uses_registry() {
+            self.check_registry(name, net, s, net_span);
+        }
         if deployable && !net.allow_deploy() {
             self.diagnostics.push(
                 Diagnostic::error(Code::DeployNotAllowed, format!("contract `{name}` would be deployed to `{}`, which has deploys disabled", net.name))
@@ -545,6 +562,37 @@ impl<'c> Resolver<'c> {
             self.check_accounts(name, net, s, net_span);
         }
         deployable
+    }
+
+    /// A Registry name is looked up on the network the contract comes from:
+    /// `from-network` if set, else the one it is listed under.
+    fn check_registry(&mut self, name: &str, net: &Network, s: &ContractSettings, net_span: Span) {
+        let lookup = match &s.from_network {
+            // An unknown `from-network` is reported on its own.
+            Some(from) if !self.config.networks.contains_key(&from.value) => return,
+            Some(from) => match self.network(&from.value) {
+                Some(from) => from,
+                None => return,
+            },
+            None => net.clone(),
+        };
+        if lookup.has_registry() {
+            return;
+        }
+        self.diagnostics.push(
+            Diagnostic::error(
+                Code::NoRegistry,
+                format!(
+                    "contract `{name}` is looked up in the Stellar Registry on `{}`, which has none",
+                    lookup.name
+                ),
+            )
+            .at(net_span)
+            .help(format!(
+                "override `{}` with `type: contract` and the deployed address, or set {REGISTRY_CONTRACT_ID_ENV} to a Registry you deployed there",
+                net.name
+            )),
+        );
     }
 
     fn check_accounts(&mut self, name: &str, net: &Network, s: &ContractSettings, net_span: Span) {

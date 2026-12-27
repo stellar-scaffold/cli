@@ -169,7 +169,7 @@ Keys directly under a contract are defaults for every network it lists. Entries 
 | --- | --- | --- |
 | `workspace` | A crate's package name in `contracts-dir` | Builds, deploys and generates a client |
 | `contract` | A deployed contract address (`C…`) | Generates a client bound to that address |
-| `registry` | `[namespace/]name@version` from the Stellar Registry | Generates a client bound to the registered deployment |
+| `registry` | `[namespace/]name` of a contract deployed through the Stellar Registry | Looks up the address and generates a client bound to it |
 | `asset` | `CODE:ISSUER`, or `native` | Generates a client for the asset's Stellar Asset Contract |
 | `wasm-file` | Path to a local `.wasm` file | Generates a types-only client, with no contract ID |
 | `wasm-hash` | A 64-character hex Wasm hash installed on the network | Generates a types-only client |
@@ -177,11 +177,37 @@ Keys directly under a contract are defaults for every network it lists. Entries 
 
 :::caution
 
-`build` and `watch` currently support only `workspace` and `contract`. The other types pass `config check` but fail at build time with `uses type: <type>, which build does not support yet`. The same applies to `from-network` and `after-deploy-script`.
+`build` and `watch` currently support only `workspace`, `contract` and `registry`. The other types pass `config check` but fail at build time with `uses type: <type>, which build does not support yet`. The same applies to `from-network` and `after-deploy-script`.
 
 :::
 
-`registry` and `wasm-registry` sources without an `@version` are accepted with a warning, because the thing they point at can change under you.
+`wasm-registry` sources without an `@version` are accepted with a warning, because the Wasm they point at can change under you. `registry` sources take no version: the Registry versions Wasms, not deployed contracts, so `name@version` with `type: registry` is an error.
+
+### Registry contracts
+
+A `registry` source is looked up with the [Stellar Registry CLI](https://crates.io/crates/stellar-registry-cli) each time you build, on the network you're building for. Install it first:
+
+```bash
+cargo install --locked stellar-registry-cli
+```
+
+`stellar scaffold doctor` checks that it's installed when a contract needs it.
+
+The Stellar Registry is deployed on testnet and mainnet, and each network has its own, so a name can point to a different contract on each. A local network has no Registry, so a `registry` source listed under `local` is an error (`no-registry`). Override that network instead:
+
+```yaml
+contracts:
+  hello:
+    type: registry
+    source: unverified/hello
+    networks:
+      testnet:
+      local:
+        type: workspace # or `type: contract` with the address of your own deployment
+        source: hello
+```
+
+If you deployed your own Registry contract to that network, set `STELLAR_REGISTRY_CONTRACT_ID` to its address. Both `config check` and the Registry CLI use it.
 
 A `workspace` contract can only be deployed to a network with deploys allowed. To use the same contract on testnet or mainnet, either set `allow-deploy: true` on that network, or override the entry to point at a deployment you made separately:
 

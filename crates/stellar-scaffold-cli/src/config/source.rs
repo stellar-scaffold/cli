@@ -12,7 +12,8 @@ pub enum SourceType {
     Workspace,
     /// An already-deployed contract, by `C…` address.
     Contract,
-    /// A contract deployed via the Stellar Registry: `[namespace/]name[@version]`.
+    /// A contract deployed via the Stellar Registry: `[namespace/]name`.
+    /// Deployments are named instances, so unlike Wasms they have no version.
     Registry,
     /// A classic asset's Stellar Asset Contract: `CODE:ISSUER` or `native`.
     Asset,
@@ -56,10 +57,15 @@ impl SourceType {
         matches!(self, Self::Contract | Self::Registry | Self::WasmHash)
     }
 
-    /// Whether the kind names a third-party artifact that can move under you
+    /// Whether the source is a name looked up in the Stellar Registry.
+    pub fn uses_registry(self) -> bool {
+        matches!(self, Self::Registry | Self::WasmRegistry)
+    }
+
+    /// Whether the kind names a published Wasm, which can move under you
     /// unless a version is pinned.
     fn is_versioned(self) -> bool {
-        matches!(self, Self::Registry | Self::WasmRegistry)
+        matches!(self, Self::WasmRegistry)
     }
 }
 
@@ -92,7 +98,8 @@ pub fn check(ty: SourceType, source: &str, root: &Path) -> Check {
         SourceType::Contract => stellar_strkey::Contract::from_string(source)
             .map(|_| ())
             .map_err(|_| format!("`{source}` is not a valid contract address (`C…` strkey)")),
-        SourceType::Registry | SourceType::WasmRegistry => check_registry(source),
+        SourceType::Registry => check_registry_deployment(source),
+        SourceType::WasmRegistry => check_registry(source),
         SourceType::Asset => check_asset(source),
         SourceType::WasmHash => {
             if source.len() == 64 && source.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -179,6 +186,17 @@ fn check_registry(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A deployed contract's name. The Registry versions Wasms, not deployments,
+/// so a pinned version almost always means `wasm-registry` was intended.
+fn check_registry_deployment(source: &str) -> Result<(), String> {
+    if source.contains('@') {
+        return Err(format!(
+            "`{source}` has a version, but Registry contract deployments are not versioned; drop the `@version`, or use `type: wasm-registry` for a published Wasm"
+        ));
+    }
+    check_registry(source)
+}
+
 fn check_asset(source: &str) -> Result<(), String> {
     if source == "native" {
         return Ok(());
@@ -263,28 +281,49 @@ mod tests {
 
     #[test]
     fn registry_forms() {
+        assert_eq!(check_str(SourceType::Registry, "test-usdc"), Check::Ok);
         assert_eq!(
-            check_str(SourceType::Registry, "test-usdc@0.1.0"),
+            check_str(SourceType::Registry, "unverified/my_c"),
             Check::Ok
-        );
-        assert_eq!(
-            check_str(SourceType::Registry, "unverified/my_c@1.2.3"),
-            Check::Ok
-        );
-        assert_eq!(
-            check_str(SourceType::Registry, "test-usdc"),
-            Check::Unpinned
         );
         assert!(matches!(
             check_str(SourceType::Registry, "1abc"),
             Check::Invalid(_)
         ));
         assert!(matches!(
-            check_str(SourceType::Registry, "fn@1.0.0"),
+            check_str(SourceType::Registry, "fn"),
+            Check::Invalid(_)
+        ));
+    }
+
+    #[test]
+    fn registry_deployments_have_no_version() {
+        let Check::Invalid(e) = check_str(SourceType::Registry, "test-usdc@0.1.0") else {
+            panic!("a versioned `registry` source should be invalid");
+        };
+        assert!(e.contains("wasm-registry"), "{e}");
+    }
+
+    #[test]
+    fn wasm_registry_forms() {
+        assert_eq!(
+            check_str(SourceType::WasmRegistry, "test-usdc@0.1.0"),
+            Check::Ok
+        );
+        assert_eq!(
+            check_str(SourceType::WasmRegistry, "unverified/my_c@1.2.3"),
+            Check::Ok
+        );
+        assert_eq!(
+            check_str(SourceType::WasmRegistry, "test-usdc"),
+            Check::Unpinned
+        );
+        assert!(matches!(
+            check_str(SourceType::WasmRegistry, "fn@1.0.0"),
             Check::Invalid(_)
         ));
         assert!(matches!(
-            check_str(SourceType::Registry, "abc@one"),
+            check_str(SourceType::WasmRegistry, "abc@one"),
             Check::Invalid(_)
         ));
     }

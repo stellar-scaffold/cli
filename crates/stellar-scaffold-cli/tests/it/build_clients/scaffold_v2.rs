@@ -183,3 +183,86 @@ fn client_for_a_deployed_contract_builds_without_cargo() {
         assert!(app.join("app-lib/clients/hello/dist/index.js").exists());
     });
 }
+
+/// A `registry` source gets a client bound to the address the Registry CLI
+/// looks up, on the network being built. The CLI is faked so the test needs
+/// no Registry on the local network.
+#[cfg(unix)]
+#[test]
+fn registry_source_binds_the_looked_up_address() {
+    use std::os::unix::fs::PermissionsExt;
+
+    TestEnv::from("soroban-init-boilerplate", |env| {
+        env.modify_file(
+            "scaffold.yml",
+            &scaffold_yml(
+                "me",
+                "  hello:
+    type: workspace
+    source: soroban-hello-world-contract
+    networks: { test: }
+",
+            ),
+        );
+        let output = build(env);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let id = index_ts(env)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("contractId: \""))
+            .and_then(|l| l.strip_suffix("\","))
+            .expect("hello's contract ID in index.ts")
+            .to_string();
+
+        let bin = env.temp_dir.path().join("fake-bin");
+        std::fs::create_dir(&bin).unwrap();
+        let args_file = env.temp_dir.path().join("registry-args");
+        let script = bin.join("stellar-registry");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho {id}\n",
+                args_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let app = env.temp_dir.path().join("ts-only");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(
+            app.join("scaffold.yml"),
+            scaffold_yml(
+                "",
+                "  hello:\n    type: registry\n    source: unverified/hello\n    networks: { test: }\n",
+            ),
+        )
+        .unwrap();
+        let output = env
+            .stellar_scaffold_custom_dir("build", &["--network", "test"], &app)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), TestEnv::stellar_path()),
+            )
+            // Any address: the standalone network has no verified Registry.
+            .env("STELLAR_REGISTRY_CONTRACT_ID", &id)
+            .output()
+            .expect("Failed to execute command");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[..2], ["fetch-contract-id", "unverified/hello"]);
+        assert!(
+            args.windows(2).any(|w| w == ["--rpc-url", &rpc_url()]),
+            "{args:?}"
+        );
+        let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
+        assert!(index.contains("export const hello = "), "{index}");
+        assert!(index.contains(&id), "{index}");
+    });
+}

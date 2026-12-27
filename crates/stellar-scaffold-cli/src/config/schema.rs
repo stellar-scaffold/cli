@@ -115,16 +115,23 @@ impl Config {
     /// Whether any contract, on any network, has `type: workspace`: the only
     /// type that needs `contracts-dir` and a cargo workspace.
     pub fn uses_workspace(&self) -> bool {
+        self.uses_type(|ty| ty == SourceType::Workspace)
+    }
+
+    /// Whether any contract, on any network, is looked up in the Stellar
+    /// Registry, which needs the `stellar registry` CLI.
+    pub fn uses_registry(&self) -> bool {
+        self.uses_type(SourceType::uses_registry)
+    }
+
+    fn uses_type(&self, matches: impl Fn(SourceType) -> bool) -> bool {
         self.contracts.iter().any(|(_, contract)| {
             contract
                 .networks
                 .iter()
                 .flat_map(|n| n.value.iter().map(|(_, s)| s))
                 .chain(std::iter::once(contract))
-                .any(|s| {
-                    s.ty.as_ref()
-                        .is_some_and(|t| t.value == SourceType::Workspace)
-                })
+                .any(|s| s.ty.as_ref().is_some_and(|t| matches(t.value)))
         })
     }
 }

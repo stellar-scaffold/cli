@@ -100,7 +100,7 @@ Rules that trip agents up:
 
 - **The app only depends on a contract on the networks it lists.** Building any other network skips it, and its client is not exported, so imports of it fail to typecheck.
 - **`workspace` on a shared network is an error** (`deploy-not-allowed`). That's deliberate: override the network with `type: contract` pointing at a deployment you made out of band.
-- **`build` supports only `type: workspace` and `type: contract`** (a deployed `C…` address) today. `registry`, `asset`, `wasm-file`, `wasm-hash`, `wasm-registry`, `from-network` and `after-deploy-script` pass validation but fail at build time.
+- **`build` supports only `type: workspace`, `type: contract`** (a deployed `C…` address) **and `type: registry`** (a Registry name) today. `asset`, `wasm-file`, `wasm-hash`, `wasm-registry`, `from-network` and `after-deploy-script` pass validation but fail at build time.
 - **Keys are kebab-case.** Unknown keys are errors, with a "did you mean" hint.
 - **`args` values are typed YAML, not shell.** Use `${account.<name>}` for addresses, `${env.VAR}` for secrets. `$(…)` is literal text.
 
@@ -164,7 +164,7 @@ Local is for thrashing: Scaffold deploys and redeploys there freely. Testnet is 
 2. **Check each contract's `Cargo.toml` metadata** (`authors`, `homepage`, `repository`, version; see `[package.metadata.stellar]` in [references/config.md](references/config.md)). It is written into the Wasm and is permanent once published.
 3. **Compile for that network**: `stellar scaffold build --compile-only` (no deploys, no clients). The network matters: contracts that use `stellar_registry::import_contract!` for cross-contract calls emit different Wasm per network. Prefer this over `stellar contract build`, which doesn't build crates in dependency order the way `stellar scaffold build` does. If your version lacks `--compile-only`, upgrade the plugin.
 4. **Publish and deploy out of band** with Stellar Registry: https://raw.githubusercontent.com/stellar-registry/cli/main/skills/stellar-registry/SKILL.md. First publishes go under `unverified/`.
-5. **Reference the deployment** in `scaffold.yml`: under the contract's `networks:`, override that network with `type: contract` and `source: <C… address>` (`stellar registry fetch-contract-id <name>` prints it). `type: registry` with a name is planned but not yet supported by `build`.
+5. **Reference the deployment** in `scaffold.yml`: under the contract's `networks:`, override that network with `type: registry` and `source: <name>` (for example `unverified/guess-the-number`, no `@version`). `build` looks up the address with the Registry CLI, so it must be installed (`cargo install --locked stellar-registry-cli`). For a deployment made without Registry, use `type: contract` and `source: <C… address>`.
 6. **Build for that network to typecheck and build the frontend**: `stellar scaffold build --network testnet` deploys nothing. It fetches each referenced contract and regenerates its client, so that `npm run build --workspace app` typechecks and builds the frontend against what is actually deployed (output in `app/dist/` for React, `app/build/` for Svelte). Type errors here usually mean the deployed contract differs from your local one.
 
 Mainnet works the same way, and also needs an RPC provider:
@@ -205,7 +205,8 @@ Full command list: [references/cli.md](references/cli.md).
 - **`would be deployed to testnet, which has deploys disabled`**: working as intended. Deploy out of band (Stellar Registry), then point the contract at that deployment with `type: contract`. Don't opt `testnet` into `allow-deploy`.
 - **App works locally, breaks on testnet**: the deployed contract differs from your local build. Rerun `stellar scaffold build --network testnet` and fix the type errors it surfaces in the frontend.
 - **`account <x> is not listed in network <n>'s accounts`**: each network has its own accounts. Add it to `networks.<n>.accounts`, or override `args` for that network.
-- **`uses type: registry, which build does not support yet`**: see the supported types above. Use `type: contract` with the address for now.
+- **`no-registry`: looked up in the Stellar Registry on `local`, which has none**: Registry only exists on testnet and mainnet. Override `local` with `type: workspace` (or `type: contract`), or drop `local` from the contract's `networks:`.
+- **`stellar-registry was not found`**: `registry` sources need the Registry CLI. `cargo install --locked stellar-registry-cli`.
 - **Changed constructor `args`, nothing happened**: only Wasm changes redeploy. Stop the dev server, `stellar scaffold clean`, restart.
 - **`STELLAR_SCAFFOLD_ENV is ignored`**: that variable and the `development`/`staging`/`production` environments belong to the legacy `environments.toml`. Use networks and `STELLAR_NETWORK`.
 - **Local deploy fails or hangs**: Docker isn't running. `stellar scaffold doctor` checks the toolchain; `docker ps` and `stellar container start local` check the network.
