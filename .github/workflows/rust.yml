@@ -61,10 +61,21 @@ jobs:
           if [[ "$repo" == *#* ]]; then ref="${repo#*#}"; repo="${repo%%#*}"; fi
           pinned=$(sed -n 's/^const LATEST_SUPPORTED_OZ_RELEASE: &str = "v\(.*\)";/\1/p' \
             crates/stellar-scaffold-cli/src/commands/generate/contract/mod.rs)
-          ui=$(curl -fsSL "https://raw.githubusercontent.com/$repo/$ref/Cargo.toml" \
-            | sed -n 's/^stellar-tokens = "\(.*\)"/\1/p')
+          url="https://raw.githubusercontent.com/$repo/$ref/Cargo.toml"
+          # Fetched on its own so a failed download isn't read as an empty version.
+          toml=$(curl -fsSL --retry 3 --retry-all-errors "$url") \
+            || { echo "::error::Couldn't fetch $url"; exit 1; }
+          ui=$(sed -n 's/^stellar-tokens = "\(.*\)"/\1/p' <<<"$toml")
           echo "Pinned OZ release: $pinned, UI template stellar-tokens: $ui"
-          if [ -z "$pinned" ] || [ "$pinned" != "$ui" ]; then
+          if [ -z "$pinned" ]; then
+            echo "::error::LATEST_SUPPORTED_OZ_RELEASE not found in crates/stellar-scaffold-cli/src/commands/generate/contract/mod.rs"
+            exit 1
+          fi
+          if [ -z "$ui" ]; then
+            echo "::error::stellar-tokens not found in $repo@$ref Cargo.toml"
+            exit 1
+          fi
+          if [ "$pinned" != "$ui" ]; then
             echo "::error::LATEST_SUPPORTED_OZ_RELEASE (v$pinned) doesn't match stellar-tokens ($ui) in $repo@$ref Cargo.toml"
             exit 1
           fi
