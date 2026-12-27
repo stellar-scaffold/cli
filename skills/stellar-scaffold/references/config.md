@@ -108,13 +108,13 @@ Keys at the contract's top level are defaults for every listed network. Per-netw
 |---|---|---|
 | `workspace` | Crate package name in `contracts-dir` (`-` and `_` are interchangeable) | Builds, deploys, generates client |
 | `contract` | Deployed address, `C…` | Generates a client bound to it |
-| `registry` | `[namespace/]name@version` | Not yet |
+| `registry` | `[namespace/]name`, no version (needs `stellar-registry-cli`) | Looks up the address, generates a client bound to it |
 | `asset` | `CODE:ISSUER` or `native` | Not yet |
 | `wasm-file` | Path to a `.wasm` (types-only client) | Not yet |
 | `wasm-hash` | 64 hex chars (types-only client) | Not yet |
 | `wasm-registry` | `[namespace/]name@version` (types-only client) | Not yet |
 
-Unpinned `registry`/`wasm-registry` sources (no `@version`) are a warning. A `workspace` contract on a network with `allow-deploy: false` is an error: allow deploys there, or override that network with `type: contract`.
+Unpinned `wasm-registry` sources (no `@version`) are a warning. `registry` names deployments, which aren't versioned, so `@version` there is an error. A Registry source on a network without a Registry (anything but testnet and mainnet, unless `STELLAR_REGISTRY_CONTRACT_ID` is set) is a `no-registry` error: override that network. A `workspace` contract on a network with `allow-deploy: false` is an error: allow deploys there, or override that network with `type: contract`.
 
 #### Constructor `args`
 

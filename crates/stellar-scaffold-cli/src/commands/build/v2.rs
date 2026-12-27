@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use stellar_cli::print::Print;
 
 use super::env_toml::{self, Account, Environment, ExtensionEntry, ResolvedDeploy};
+use super::registry;
 use crate::config::{self, cli_args, interpolate, resolve, source::SourceType};
 
 #[derive(thiserror::Error, Debug)]
@@ -20,6 +21,9 @@ pub enum Error {
     #[error("⛔ ️contract `{name}` uses {feature}, which `build` does not support yet")]
     Unsupported { name: String, feature: String },
 }
+
+/// Finds the contract address a Registry name points to on a network.
+pub type RegistryLookup = dyn Fn(&str, &registry::Network) -> Result<String, String>;
 
 /// Set by stellar-cli to `use` when it filled [`config::NETWORK_ENV`] from
 /// its `stellar network use` default before running this plugin.
@@ -71,7 +75,12 @@ pub fn plan(
 ) -> Result<Environment, Error> {
     loaded.require_network(network_name);
     let config = loaded_config(loaded, printer)?;
-    translate(&config, network_name, &|name| std::env::var(name).ok())
+    translate(
+        &config,
+        network_name,
+        &|name| std::env::var(name).ok(),
+        &registry::fetch_contract_id,
+    )
 }
 
 fn loaded_config(mut loaded: config::Loaded, printer: &Print) -> Result<config::Config, Error> {
@@ -92,6 +101,7 @@ fn translate(
     config: &config::Config,
     network_name: &str,
     env: &dyn Fn(&str) -> Option<String>,
+    registry: &RegistryLookup,
 ) -> Result<Environment, Error> {
     let mut resolver = resolve::Resolver::new(config);
     let net = resolver
@@ -118,6 +128,12 @@ fn translate(
         network: Some((&net.name, &rpc_url, &network_passphrase)),
         mode: interpolate::Mode::Final,
     };
+    let lookup_net = registry::Network {
+        rpc_url: &rpc_url,
+        passphrase: &network_passphrase,
+        rpc_headers: &rpc_headers,
+    };
+    let lookup = |name: &str| registry(name, &lookup_net).map_err(Error::Resolve);
     let mut contracts = IndexMap::new();
     for name in config.contracts.keys() {
         // A contract only exists on the networks it lists; elsewhere it is
@@ -125,7 +141,7 @@ fn translate(
         let Some(c) = resolver.contract(name, network_name) else {
             continue;
         };
-        contracts.insert(name.into(), pipeline_entry(&c, &args_ctx)?);
+        contracts.insert(name.into(), pipeline_entry(&c, &args_ctx, &lookup)?);
     }
 
     let default_account = net.default_account().map(str::to_string);
@@ -196,10 +212,12 @@ pub fn extension_entries(config: &config::Config) -> Vec<ExtensionEntry> {
 }
 
 /// A resolved contract as a pipeline entry: `workspace` sources deploy their
-/// crate; `contract` sources reuse the pinned-`id` path.
+/// crate; `contract` sources reuse the pinned-`id` path, as do `registry`
+/// sources once `lookup` finds their address.
 fn pipeline_entry(
     c: &resolve::Contract,
     ctx: &interpolate::Context,
+    lookup: &dyn Fn(&str) -> Result<String, Error>,
 ) -> Result<env_toml::Contract, Error> {
     let unsupported = |feature: String| Error::Unsupported {
         name: c.name.clone(),
@@ -229,6 +247,10 @@ fn pipeline_entry(
             entry.id = Some(c.source.clone());
             entry.resolved = Some(ResolvedDeploy::default());
         }
+        SourceType::Registry => {
+            entry.id = Some(lookup(&c.source)?);
+            entry.resolved = Some(ResolvedDeploy::default());
+        }
         other => return Err(unsupported(format!("`type: {}`", other.as_str()))),
     }
     Ok(entry)
@@ -241,9 +263,51 @@ mod tests {
     const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
     fn translate_yaml(yaml: &str, network: &str) -> Result<Environment, Error> {
+        translate_with_registry(yaml, network, &|name, _| {
+            Err(format!("unexpected Registry lookup of `{name}`"))
+        })
+    }
+
+    fn translate_with_registry(
+        yaml: &str,
+        network: &str,
+        registry: &RegistryLookup,
+    ) -> Result<Environment, Error> {
         let config = config::schema::parse(yaml).unwrap();
         let env = |name: &str| (name == "TOKEN").then(|| "t".to_string());
-        translate(&config, network, &env)
+        translate(&config, network, &env, registry)
+    }
+
+    #[test]
+    fn registry_sources_bind_the_looked_up_address() {
+        let yaml = "version: 2\nnetworks:\n  testnet:\n    rpc-url: https://rpc.example\n    rpc-headers: { X-Api-Key: abc }\ncontracts:\n  hello:\n    type: registry\n    source: unverified/hello\n    networks: { testnet: }\n";
+        let lookup = |name: &str, net: &registry::Network| {
+            assert_eq!(name, "unverified/hello");
+            assert_eq!(net.rpc_url, "https://rpc.example");
+            assert_eq!(
+                net.passphrase,
+                stellar_cli::config::network::passphrase::TESTNET
+            );
+            assert_eq!(
+                net.rpc_headers,
+                [("X-Api-Key".to_string(), "abc".to_string())]
+            );
+            Ok(CONTRACT.to_string())
+        };
+        let env = translate_with_registry(yaml, "testnet", &lookup).unwrap();
+        let hello = &env.contracts.unwrap()["hello"];
+        assert_eq!(hello.id.as_deref(), Some(CONTRACT));
+        assert!(hello.crate_name().is_none());
+    }
+
+    #[test]
+    fn failed_registry_lookups_are_errors() {
+        let yaml = "version: 2\nnetworks:\n  testnet: {}\ncontracts:\n  hello:\n    type: registry\n    source: hello\n    networks: { testnet: }\n";
+        let lookup = |_: &str, _: &registry::Network| Err("not registered".to_string());
+        let Err(Error::Resolve(e)) = translate_with_registry(yaml, "testnet", &lookup) else {
+            panic!("a failed lookup should be an error");
+        };
+        assert!(e.contains("not registered"), "{e}");
     }
 
     #[test]
@@ -384,7 +448,7 @@ contracts:
 
     #[test]
     fn unsupported_sources_are_errors() {
-        let yaml = "version: 2\nnetworks:\n  local: {}\ncontracts:\n  r:\n    type: registry\n    source: thing@1.0.0\n    networks: { local: }\n";
+        let yaml = "version: 2\nnetworks:\n  local: {}\ncontracts:\n  r:\n    type: wasm-hash\n    source: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: { local: }\n";
         assert!(matches!(
             translate_yaml(yaml, "local"),
             Err(Error::Unsupported { .. })

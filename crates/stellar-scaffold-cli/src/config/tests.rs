@@ -244,6 +244,54 @@ fn workspace_contract_on_public_network_is_an_error() {
 }
 
 #[test]
+fn registry_sources_on_a_network_without_a_registry_are_errors() {
+    for (ty, source) in [("registry", "hello"), ("wasm-registry", "hello@1.0.0")] {
+        let yaml = format!(
+            "version: 2\nnetworks:\n  local: {{}}\n  testnet: {{}}\ncontracts:\n  c:\n    type: {ty}\n    source: {source}\n    networks: {{ local:, testnet: }}\n"
+        );
+        let (_dir, loaded) = load_str(&yaml, None);
+        assert_eq!(codes(&loaded), vec![Code::NoRegistry], "{ty}");
+        let d = &loaded.diagnostics[0];
+        assert!(d.is_error());
+        assert!(d.message.contains("`local`"), "{}", d.message);
+    }
+}
+
+#[test]
+fn futurenet_has_no_registry() {
+    let yaml = "version: 2\nnetworks:\n  futurenet: {}\ncontracts:\n  c:\n    type: registry\n    source: hello\n    networks: { futurenet: }\n";
+    let (_dir, loaded) = load_str(yaml, None);
+    assert_eq!(codes(&loaded), vec![Code::NoRegistry]);
+}
+
+#[test]
+fn registry_source_overridden_on_a_network_without_a_registry_is_clean() {
+    let yaml = format!(
+        "version: 2\nnetworks:\n  local: {{}}\n  testnet: {{}}\ncontracts:\n  c:\n    type: registry\n    source: hello\n    networks:\n      testnet:\n      local: {{ type: contract, source: {CONTRACT} }}\n"
+    );
+    let (_dir, loaded) = load_str(&yaml, None);
+    assert!(loaded.diagnostics.is_empty(), "{}", loaded.render());
+}
+
+#[test]
+fn registry_source_from_another_network_needs_no_local_registry() {
+    let yaml = "version: 2\nnetworks:\n  local: { accounts: [me] }\n  testnet: {}\ncontracts:\n  c:\n    type: registry\n    source: hello\n    networks:\n      testnet:\n      local: { from-network: testnet }\n";
+    let (_dir, loaded) = load_str(yaml, None);
+    assert!(loaded.diagnostics.is_empty(), "{}", loaded.render());
+}
+
+#[test]
+fn registry_check_skips_passphrases_set_from_the_environment() {
+    let yaml = "version: 2\nnetworks:\n  custom: { rpc-url: https://x, network-passphrase: \"${env.PASSPHRASE}\" }\ncontracts:\n  c:\n    type: registry\n    source: hello\n    networks: { custom: }\n";
+    let (_dir, loaded) = load_str(yaml, None);
+    assert!(
+        !codes(&loaded).contains(&Code::NoRegistry),
+        "{}",
+        loaded.render()
+    );
+}
+
+#[test]
 fn contracts_may_omit_the_selected_network() {
     let yaml = "version: 2\nnetworks:\n  local: { accounts: [me] }\n  testnet: {}\ncontracts:\n  c:\n    type: workspace\n    source: fungible_token\n    networks: { local: }\n";
     let (_dir, loaded) = load_str(yaml, Some("testnet"));

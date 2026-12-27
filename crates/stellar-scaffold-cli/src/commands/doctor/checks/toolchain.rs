@@ -188,6 +188,54 @@ impl Check for StellarCli {
     }
 }
 
+/// Checks the Stellar Registry CLI is installed when a contract is looked up
+/// in the Registry, since `build` shells out to it for those.
+pub struct RegistryCli;
+
+#[async_trait::async_trait]
+impl Check for RegistryCli {
+    fn name(&self) -> &'static str {
+        "registry-cli"
+    }
+
+    fn category(&self) -> Category {
+        Category::Toolchain
+    }
+
+    async fn run(&self, ctx: &Context<'_>) -> Vec<Diagnosis> {
+        let uses_registry = ctx
+            .config()
+            .and_then(|loaded| loaded.config.as_ref())
+            .is_some_and(crate::config::Config::uses_registry);
+        if !uses_registry {
+            return vec![Diagnosis::skipped(
+                self.name(),
+                Category::Toolchain,
+                "no Registry contract sources",
+            )];
+        }
+        let Some(output) = ctx
+            .commands
+            .run("stellar-registry", &["version"])
+            .stdout()
+            .map(str::to_string)
+        else {
+            return vec![
+                Diagnosis::error(
+                    self.name(),
+                    Category::Toolchain,
+                    "stellar-registry not found, but scaffold.yml uses Registry contract sources",
+                )
+                .with_fix("cargo install --locked stellar-registry-cli"),
+            ];
+        };
+        // "stellar registry 0.1.0 (abc123...)" on the first line.
+        let first = output.lines().next().unwrap_or_default();
+        let installed = first.split_whitespace().nth(2).unwrap_or(first);
+        Diagnosis::ok(self.name(), Category::Toolchain, installed).into_vec()
+    }
+}
+
 /// Leading numeric component of a version or version requirement.
 fn major(version: &str) -> Option<u64> {
     version
@@ -300,6 +348,70 @@ mod tests {
             .find(|d| d.name == name)
             .unwrap_or_else(|| panic!("no diagnosis named {name}"))
             .clone()
+    }
+
+    /// A project whose `scaffold.yml` has one contract of type `ty`.
+    fn project_with_contract(ty: &str, source: &str) -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join(crate::config::CONFIG_FILE),
+            format!("version: 2\nnetworks:\n  testnet: {{}}\ncontracts:\n  c:\n    type: {ty}\n    source: {source}\n    networks: {{ testnet: }}\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn registry_cli_is_skipped_without_registry_sources() {
+        let dir = project_with_contract(
+            "contract",
+            "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        );
+        let commands = FakeCommands::new();
+        let printer = Print::new(true);
+        let finding = only(
+            RegistryCli
+                .run(&context(&commands, Some(dir.path()), &printer))
+                .await,
+        );
+
+        assert_eq!(finding.severity, Severity::Skipped);
+    }
+
+    #[tokio::test]
+    async fn registry_cli_errors_when_missing_and_needed() {
+        let dir = project_with_contract("registry", "hello");
+        let commands = FakeCommands::new();
+        let printer = Print::new(true);
+        let finding = only(
+            RegistryCli
+                .run(&context(&commands, Some(dir.path()), &printer))
+                .await,
+        );
+
+        assert_eq!(finding.severity, Severity::Error);
+        assert_eq!(
+            finding.fix.as_deref(),
+            Some("cargo install --locked stellar-registry-cli")
+        );
+    }
+
+    #[tokio::test]
+    async fn registry_cli_reports_its_version() {
+        let dir = project_with_contract("wasm-registry", "hello@1.0.0");
+        let commands = FakeCommands::new().succeeding(
+            "stellar-registry",
+            "stellar registry 0.1.2 (abc123)\nstellar 27.0.0 (def456)",
+        );
+        let printer = Print::new(true);
+        let finding = only(
+            RegistryCli
+                .run(&context(&commands, Some(dir.path()), &printer))
+                .await,
+        );
+
+        assert_eq!(finding.severity, Severity::Ok);
+        assert_eq!(finding.message, "0.1.2");
     }
 
     #[tokio::test]

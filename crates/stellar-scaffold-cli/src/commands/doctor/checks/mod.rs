@@ -11,6 +11,7 @@ pub fn registry() -> Vec<Box<dyn Check>> {
         Box::new(toolchain::Rustc),
         Box::new(toolchain::WasmTarget),
         Box::new(toolchain::StellarCli),
+        Box::new(toolchain::RegistryCli),
         Box::new(toolchain::NodeToolchain),
         Box::new(project::ScaffoldYml),
         Box::new(project::EngineConstraint),

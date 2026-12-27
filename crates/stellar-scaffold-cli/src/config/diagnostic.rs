@@ -83,8 +83,10 @@ pub enum Code {
     InvalidName,
     /// Deploys are enabled on a mainnet-passphrase network.
     DeployToMainnet,
-    /// A third-party source has no pinned version.
+    /// A published Wasm source has no pinned version.
     UnpinnedVersion,
+    /// A Registry source is looked up on a network with no Stellar Registry.
+    NoRegistry,
     /// `start-container: true` on a non-local passphrase.
     StartContainerNonLocal,
     /// `allow-http: true` on a public passphrase.
@@ -122,6 +124,7 @@ impl Code {
             Self::InvalidName => "invalid-name",
             Self::DeployToMainnet => "deploy-to-mainnet",
             Self::UnpinnedVersion => "unpinned-version",
+            Self::NoRegistry => "no-registry",
             Self::StartContainerNonLocal => "start-container-non-local",
             Self::AllowHttpOnPublic => "allow-http-public",
             Self::ContractWithoutNetworks => "contract-without-networks",
