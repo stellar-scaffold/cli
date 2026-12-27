@@ -409,7 +409,7 @@ fn workspace_reads_project_dirs_from_either_format() {
 
 /// The version errors must give advice that works and links that resolve
 /// (#607): adding the line `MissingVersion` suggests to a version-less
-/// `scaffold.yml` makes `Format::detect` see version 2, and the docs link in
+/// `scaffold.yml` makes it load without errors, and the docs link in
 /// each message points at a page that exists in `docs/site/docs/`.
 #[test]
 fn version_errors_give_working_advice_and_live_links() {
@@ -418,11 +418,15 @@ fn version_errors_give_working_advice_and_live_links() {
         .split('\'')
         .find(|s| s.starts_with("version: "))
         .expect("MissingVersion names the line to add");
-    let fixed = write_config(&format!("{line}\nnetworks: {{}}\n"));
-    assert!(
-        matches!(Format::detect(fixed.path()), Ok(Format::V2)),
-        "following `{missing}` must give a valid scaffold.yml"
-    );
+    // A project with no scaffold.yml at all, and one whose file lacks `version`.
+    for rest in ["", "networks:\n  local: {}\n"] {
+        let (_dir, loaded) = load_str(&format!("{line}\n{rest}"), None);
+        assert!(
+            !loaded.has_errors(),
+            "following `{missing}` must give a valid scaffold.yml:\n{}",
+            loaded.render()
+        );
+    }
 
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/site/docs");
     for message in [
