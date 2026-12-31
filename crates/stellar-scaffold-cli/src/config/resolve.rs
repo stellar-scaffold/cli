@@ -589,7 +589,7 @@ impl<'c> Resolver<'c> {
             )
             .at(net_span)
             .help(format!(
-                "override `{}` with `type: contract` and the deployed address, or set {REGISTRY_CONTRACT_ID_ENV} to a Registry you deployed there",
+                "deploy a copy with `from-network:` naming a network that has a Registry, override `{}` with `type: contract` and the deployed address, or set {REGISTRY_CONTRACT_ID_ENV} to a Registry you deployed there",
                 net.name
             )),
         );

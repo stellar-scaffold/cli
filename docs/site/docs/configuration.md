@@ -157,7 +157,7 @@ Keys directly under a contract are defaults for every network it lists. Entries 
 | `signer` | Account that deploys the contract and runs `after-deploy`. Defaults to the network's `default-account` |
 | `after-deploy` | List of contract methods to call, with no arguments, right after deploying |
 | `after-deploy-script` | Path to an executable to run after deploying (not yet supported by `build`) |
-| `from-network` | Copy the Wasm of a contract deployed on another network and deploy it here (not yet supported by `build`) |
+| `from-network` | Name of another declared network. Scaffold fetches the Wasm of this contract's source there and deploys a fresh copy here. Works with `type: contract`, `registry` and `wasm-hash` |
 | `client` | Whether to generate a TypeScript client. Defaults to `true`. With `false` the contract is still built and deployed, for example as a dependency of other contracts. Only valid at the top level of a contract, so a client is the same on every network |
 | `networks` | Per-network entries. Only valid at the top level of a contract |
 
@@ -177,7 +177,7 @@ Keys directly under a contract are defaults for every network it lists. Entries 
 
 :::caution
 
-`build` and `watch` currently support only `workspace`, `contract` and `registry`. The other types pass `config check` but fail at build time with `uses type: <type>, which build does not support yet`. The same applies to `from-network` and `after-deploy-script`.
+`build` and `watch` currently support only `workspace`, `contract` and `registry`, plus `wasm-hash` with `from-network`. The other types pass `config check` but fail at build time with `uses type: <type>, which build does not support yet`. The same applies to `after-deploy-script`.
 
 :::
 
@@ -193,7 +193,7 @@ cargo install --locked stellar-registry-cli
 
 `stellar scaffold doctor` checks that it's installed when a contract needs it.
 
-The Stellar Registry is deployed on testnet and mainnet, and each network has its own, so a name can point to a different contract on each. A local network has no Registry, so a `registry` source listed under `local` is an error (`no-registry`). Override that network instead:
+The Stellar Registry is deployed on testnet and mainnet, and each network has its own, so a name can point to a different contract on each. A local network has no Registry, so a `registry` source listed under `local` is an error (`no-registry`). To get your own copy of the contract there, look it up on a network that has one with `from-network`:
 
 ```yaml
 contracts:
@@ -203,9 +203,13 @@ contracts:
     networks:
       testnet:
       local:
-        type: workspace # or `type: contract` with the address of your own deployment
-        source: hello
+        from-network: testnet
+        args: { admin: "${account.me}" } # a copy is a new deployment, so it runs the constructor again
 ```
+
+Scaffold fetches the Wasm the name points to on testnet, deploys it to `local` like a `workspace` contract, and generates the client from that copy. The copy has its own state and admin, separate from the testnet deployment. The Wasm is fetched again on every build, so if the testnet contract is upgraded, the local copy is upgraded or redeployed the same way a changed `workspace` contract is.
+
+To use your own source instead, override `local` with `type: workspace`, or `type: contract` with the address of a deployment you made.
 
 If you deployed your own Registry contract to that network, set `STELLAR_REGISTRY_CONTRACT_ID` to its address. Both `config check` and the Registry CLI use it.
 

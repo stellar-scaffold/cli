@@ -94,7 +94,7 @@ The key is the **client name**: the package directory `<clients-dir>/<name>/` an
 | `signer` | Account that deploys and runs `after-deploy`. Defaults to the network's `default-account` |
 | `after-deploy` | List of no-argument methods called, in order, right after a deploy or upgrade |
 | `after-deploy-script` | Path to an executable run after deploy (**not yet supported by `build`**) |
-| `from-network` | Copy another network's deployed Wasm and deploy it here (**not yet supported by `build`**) |
+| `from-network` | Network to fetch the Wasm of a `contract`, `registry` or `wasm-hash` source from; deploys a fresh copy here, so `args`, `signer` and `after-deploy` apply |
 | `client` | Generate a TypeScript client (default `true`). `false` still builds and deploys, e.g. for a dependency. Top level only; an error under `networks:` |
 | `networks` | Per-network entries. **Required**: the contract exists only on networks listed here |
 
@@ -111,7 +111,7 @@ Keys at the contract's top level are defaults for every listed network. Per-netw
 | `registry` | `[namespace/]name`, no version (needs `stellar-registry-cli`) | Looks up the address, generates a client bound to it |
 | `asset` | `CODE:ISSUER` or `native` | Not yet |
 | `wasm-file` | Path to a `.wasm` (types-only client) | Not yet |
-| `wasm-hash` | 64 hex chars (types-only client) | Not yet |
+| `wasm-hash` | 64 hex chars (types-only client) | Only with `from-network` (deploys a copy) |
 | `wasm-registry` | `[namespace/]name@version` (types-only client) | Not yet |
 
 Unpinned `wasm-registry` sources (no `@version`) are a warning. `registry` names deployments, which aren't versioned, so `@version` there is an error. A Registry source on a network without a Registry (anything but testnet and mainnet, unless `STELLAR_REGISTRY_CONTRACT_ID` is set) is a `no-registry` error: override that network. A `workspace` contract on a network with `allow-deploy: false` is an error: allow deploys there, or override that network with `type: contract`.

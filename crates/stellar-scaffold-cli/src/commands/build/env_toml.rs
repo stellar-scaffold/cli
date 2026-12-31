@@ -217,6 +217,35 @@ pub struct ResolvedDeploy {
     pub constructor_args: Vec<String>,
     /// Methods to invoke, with no arguments, after a fresh deploy or upgrade.
     pub after_deploy: Vec<String>,
+    /// Where the deployed Wasm is fetched from, for `from-network` contracts.
+    /// `None` for workspace contracts, which build theirs.
+    pub from_network: Option<FromNetwork>,
+}
+
+/// A network to read from, with its settings resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The network's name in `scaffold.yml`, for messages.
+    pub name: String,
+    pub rpc_url: String,
+    pub passphrase: String,
+    pub rpc_headers: Vec<(String, String)>,
+}
+
+/// The Wasm a `from-network` contract copies from another network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FromNetwork {
+    pub network: Endpoint,
+    pub wasm: WasmRef,
+}
+
+/// How to find a Wasm on a network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WasmRef {
+    /// The Wasm a deployed contract (`C…`) currently runs.
+    Contract(String),
+    /// An installed Wasm, by its hex hash.
+    Hash(String),
 }
 
 impl Contract {
@@ -229,6 +258,11 @@ impl Contract {
     /// contracts with a `signer`. `None` means the default account.
     pub fn signer(&self) -> Option<&str> {
         self.resolved.as_ref()?.signer.as_deref()
+    }
+
+    /// Where the Wasm is copied from, for `from-network` contracts.
+    pub fn from_network(&self) -> Option<&FromNetwork> {
+        self.resolved.as_ref()?.from_network.as_ref()
     }
 }
 

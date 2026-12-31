@@ -3,7 +3,7 @@ use super::env_toml::Network;
 use crate::arg_parsing;
 use crate::arg_parsing::ArgParser;
 use crate::commands::build::clients::Error::UpgradeArgsError;
-use crate::commands::build::env_toml::{self, Environment};
+use crate::commands::build::env_toml::{self, Environment, FromNetwork, WasmRef};
 use crate::commands::{PackageManager, PackageManagerSpec};
 use crate::config::schema::Project;
 use crate::config::source::same_crate;
@@ -928,13 +928,19 @@ impl Builder {
     }
 
     /// The built Wasm for a contract. Version 2 contracts name their crate;
-    /// Wasm files use the crate name with `-` replaced by `_`.
+    /// Wasm files use the crate name with `-` replaced by `_`. A
+    /// `from-network` contract's Wasm is fetched into `.scaffold/` instead.
     fn get_wasm_path(&self, name: &str) -> std::path::PathBuf {
-        let crate_name = self
-            .env
-            .contracts
-            .as_ref()
-            .and_then(|contracts| contracts.get(name)?.crate_name())
+        let contract = self.env.contracts.as_ref().and_then(|c| c.get(name));
+        if contract.is_some_and(|c| c.from_network().is_some()) {
+            return self
+                .workspace_root
+                .join(state::DIR)
+                .join("from-network")
+                .join(format!("{name}.wasm"));
+        }
+        let crate_name = contract
+            .and_then(env_toml::Contract::crate_name)
             .map(|c| c.replace('-', "_"));
         let contract_name = crate_name.as_deref().unwrap_or(name);
         wasm_path(
@@ -983,10 +989,7 @@ impl Builder {
                 Contract::from_string(id).map_err(|_| Error::InvalidContractID(id.clone()))?;
             (contract_id, None::<String>, true)
         } else {
-            let wasm_path = self.get_wasm_path(name);
-            if !wasm_path.exists() {
-                return Err(Error::BadContractName(name.to_string()));
-            }
+            let wasm_path = self.wasm_to_deploy(name, &settings).await?;
             let new_hash = self.upload_contract_wasm(name, &wasm_path).await?;
 
             // Determine what deploy action is needed before firing any hooks.
@@ -1085,6 +1088,71 @@ impl Builder {
             .await?;
         }
 
+        Ok(())
+    }
+
+    /// The Wasm to deploy as `name`, fetched first for `from-network`
+    /// contracts.
+    async fn wasm_to_deploy(
+        &self,
+        name: &str,
+        settings: &env_toml::Contract,
+    ) -> Result<PathBuf, Error> {
+        let wasm_path = self.get_wasm_path(name);
+        if let Some(from) = settings.from_network() {
+            self.fetch_from_network(name, from, &wasm_path).await?;
+        }
+        if !wasm_path.exists() {
+            return Err(Error::BadContractName(name.to_string()));
+        }
+        Ok(wasm_path)
+    }
+
+    /// Copy the Wasm `from` names into `wasm_path`. Fetched on every build,
+    /// so a changed source flows through the usual hash check and upgrade.
+    async fn fetch_from_network(
+        &self,
+        name: &str,
+        from: &FromNetwork,
+        wasm_path: &Path,
+    ) -> Result<(), Error> {
+        let (contract_id, wasm_hash) = match &from.wasm {
+            WasmRef::Contract(id) => {
+                let id =
+                    Contract::from_string(id).map_err(|_| Error::InvalidContractID(id.clone()))?;
+                (
+                    Some(stellar_cli::config::UnresolvedContract::Resolved(id)),
+                    None,
+                )
+            }
+            WasmRef::Hash(hash) => (None, Some(hash.clone())),
+        };
+        let network = to_args(&network::Network {
+            rpc_url: from.network.rpc_url.clone(),
+            rpc_headers: from.network.rpc_headers.clone(),
+            network_passphrase: from.network.passphrase.clone(),
+        });
+        // `execute` reads the network from the config, not the command.
+        let config = stellar_cli::config::Args {
+            network: network.clone(),
+            ..self.config()
+        };
+        let fetch_cmd = cli::contract::fetch::Cmd {
+            contract_id,
+            wasm_hash,
+            out_file: None,
+            locator: self.get_config_locator().clone(),
+            network,
+        };
+        self.printer().infoln(format!(
+            "Fetching the Wasm for {name:?} from network {:?}",
+            from.network.name
+        ));
+        let wasm = fetch_cmd.execute(&config).await?;
+        if let Some(dir) = wasm_path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(wasm_path, wasm)?;
         Ok(())
     }
 

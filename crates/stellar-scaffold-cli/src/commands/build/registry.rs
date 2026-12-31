@@ -4,6 +4,8 @@
 use std::io::ErrorKind;
 use std::process::Command;
 
+use super::env_toml::Endpoint;
+
 /// The Registry CLI plugin's binary. Called directly rather than through
 /// `stellar registry`, so a missing plugin is a clear "not found".
 const PROGRAM: &str = "stellar-registry";
@@ -28,6 +30,16 @@ pub struct Network<'a> {
     pub rpc_url: &'a str,
     pub passphrase: &'a str,
     pub rpc_headers: &'a [(String, String)],
+}
+
+impl<'a> From<&'a Endpoint> for Network<'a> {
+    fn from(e: &'a Endpoint) -> Self {
+        Self {
+            rpc_url: &e.rpc_url,
+            passphrase: &e.passphrase,
+            rpc_headers: &e.rpc_headers,
+        }
+    }
 }
 
 /// The contract address `name` (`[namespace/]name`) is registered to on

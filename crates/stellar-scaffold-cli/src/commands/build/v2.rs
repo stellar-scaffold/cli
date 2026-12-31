@@ -7,7 +7,9 @@
 use indexmap::IndexMap;
 use stellar_cli::print::Print;
 
-use super::env_toml::{self, Account, Environment, ExtensionEntry, ResolvedDeploy};
+use super::env_toml::{
+    self, Account, Endpoint, Environment, ExtensionEntry, FromNetwork, ResolvedDeploy, WasmRef,
+};
 use super::registry;
 use crate::config::{self, cli_args, interpolate, resolve, source::SourceType};
 
@@ -104,36 +106,13 @@ fn translate(
     registry: &RegistryLookup,
 ) -> Result<Environment, Error> {
     let mut resolver = resolve::Resolver::new(config);
-    let net = resolver
-        .network(network_name)
-        .ok_or_else(|| Error::Resolve(format!("network `{network_name}` could not be resolved")))?;
-
-    let net_ctx = interpolate::Context {
-        env,
-        network: None,
-        mode: interpolate::Mode::Final,
-    };
-    let resolve =
-        |t: &resolve::Template| interpolate::resolve(&t.segments, &net_ctx).map_err(Error::Resolve);
-    let rpc_url = resolve(net.rpc_url.as_ref().expect("validated"))?;
-    let network_passphrase = resolve(net.passphrase.as_ref().expect("validated"))?;
-    let rpc_headers = net
-        .rpc_headers
-        .iter()
-        .map(|(k, t)| Ok((k.clone(), resolve(t)?)))
-        .collect::<Result<Vec<_>, Error>>()?;
+    let (net, endpoint) = resolve_network(&mut resolver, network_name, env)?;
 
     let args_ctx = interpolate::Context {
         env,
-        network: Some((&net.name, &rpc_url, &network_passphrase)),
+        network: Some((&net.name, &endpoint.rpc_url, &endpoint.passphrase)),
         mode: interpolate::Mode::Final,
     };
-    let lookup_net = registry::Network {
-        rpc_url: &rpc_url,
-        passphrase: &network_passphrase,
-        rpc_headers: &rpc_headers,
-    };
-    let lookup = |name: &str| registry(name, &lookup_net).map_err(Error::Resolve);
     let mut contracts = IndexMap::new();
     for name in config.contracts.keys() {
         // A contract only exists on the networks it lists; elsewhere it is
@@ -141,7 +120,14 @@ fn translate(
         let Some(c) = resolver.contract(name, network_name) else {
             continue;
         };
-        contracts.insert(name.into(), pipeline_entry(&c, &args_ctx, &lookup)?);
+        let from = match &c.from_network {
+            Some(from) => Some(resolve_network(&mut resolver, from, env)?.1),
+            None => None,
+        };
+        contracts.insert(
+            name.into(),
+            pipeline_entry(&c, &args_ctx, &endpoint, from, registry)?,
+        );
     }
 
     let default_account = net.default_account().map(str::to_string);
@@ -157,9 +143,9 @@ fn translate(
         ),
         network: env_toml::Network {
             name: Some(net.name.clone()),
-            rpc_url: Some(rpc_url),
-            network_passphrase: Some(network_passphrase),
-            rpc_headers: Some(rpc_headers),
+            rpc_url: Some(endpoint.rpc_url),
+            network_passphrase: Some(endpoint.passphrase),
+            rpc_headers: Some(endpoint.rpc_headers),
             run_locally: net.start_container(),
             allow_http: Some(net.allow_http()),
         },
@@ -167,6 +153,35 @@ fn translate(
         extensions: extension_entries(config),
         from_scaffold_yml: true,
     })
+}
+
+/// Resolve network `name` and its `${env.…}` references.
+fn resolve_network(
+    resolver: &mut resolve::Resolver,
+    name: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(resolve::Network, Endpoint), Error> {
+    let net = resolver
+        .network(name)
+        .ok_or_else(|| Error::Resolve(format!("network `{name}` could not be resolved")))?;
+    let ctx = interpolate::Context {
+        env,
+        network: None,
+        mode: interpolate::Mode::Final,
+    };
+    let resolve =
+        |t: &resolve::Template| interpolate::resolve(&t.segments, &ctx).map_err(Error::Resolve);
+    let endpoint = Endpoint {
+        name: net.name.clone(),
+        rpc_url: resolve(net.rpc_url.as_ref().expect("validated"))?,
+        passphrase: resolve(net.passphrase.as_ref().expect("validated"))?,
+        rpc_headers: net
+            .rpc_headers
+            .iter()
+            .map(|(k, t)| Ok((k.clone(), resolve(t)?)))
+            .collect::<Result<_, Error>>()?,
+    };
+    Ok((net, endpoint))
 }
 
 /// Packages built this run that no contract in `environment` names as its
@@ -212,43 +227,69 @@ pub fn extension_entries(config: &config::Config) -> Vec<ExtensionEntry> {
 }
 
 /// A resolved contract as a pipeline entry: `workspace` sources deploy their
-/// crate; `contract` sources reuse the pinned-`id` path, as do `registry`
-/// sources once `lookup` finds their address.
+/// crate, and `from-network` ones a copy of the Wasm found on `from`.
+/// `contract` sources reuse the pinned-`id` path, as do `registry` sources
+/// once the Registry finds their address on `net`.
 fn pipeline_entry(
     c: &resolve::Contract,
     ctx: &interpolate::Context,
-    lookup: &dyn Fn(&str) -> Result<String, Error>,
+    net: &Endpoint,
+    from: Option<Endpoint>,
+    registry: &RegistryLookup,
 ) -> Result<env_toml::Contract, Error> {
     let unsupported = |feature: String| Error::Unsupported {
         name: c.name.clone(),
         feature,
     };
-    if c.from_network.is_some() {
-        return Err(unsupported("`from-network`".to_string()));
-    }
     if c.after_deploy_script.is_some() {
         return Err(unsupported("`after-deploy-script`".to_string()));
     }
+    let lookup = |on: &Endpoint| registry(&c.source, &on.into()).map_err(Error::Resolve);
+    let deploy = |crate_name, from_network| -> Result<ResolvedDeploy, Error> {
+        Ok(ResolvedDeploy {
+            crate_name,
+            signer: c.signer.clone(),
+            constructor_args: cli_args::constructor_args(&c.args, ctx).map_err(Error::Resolve)?,
+            after_deploy: c.after_deploy.clone(),
+            from_network,
+        })
+    };
     let mut entry = env_toml::Contract {
         client: c.client,
         ..env_toml::Contract::default()
     };
+    if let Some(from) = from {
+        let wasm = match c.ty {
+            SourceType::Contract => WasmRef::Contract(c.source.clone()),
+            SourceType::Registry => WasmRef::Contract(lookup(&from)?),
+            SourceType::WasmHash => WasmRef::Hash(c.source.clone()),
+            // Rejected by `config check`.
+            other => {
+                return Err(unsupported(format!(
+                    "`from-network` with `type: {}`",
+                    other.as_str()
+                )));
+            }
+        };
+        entry.resolved = Some(deploy(
+            None,
+            Some(FromNetwork {
+                network: from,
+                wasm,
+            }),
+        )?);
+        return Ok(entry);
+    }
     match c.ty {
         SourceType::Workspace => {
-            entry.resolved = Some(ResolvedDeploy {
-                crate_name: Some(c.source.clone()),
-                signer: c.signer.clone(),
-                constructor_args: cli_args::constructor_args(&c.args, ctx)
-                    .map_err(Error::Resolve)?,
-                after_deploy: c.after_deploy.clone(),
-            });
+            entry.resolved = Some(deploy(Some(c.source.clone()), None)?);
         }
         SourceType::Contract => {
             entry.id = Some(c.source.clone());
             entry.resolved = Some(ResolvedDeploy::default());
         }
         SourceType::Registry => {
-            entry.id = Some(lookup(&c.source)?);
+            entry.id = Some(lookup(net)?);
             entry.resolved = Some(ResolvedDeploy::default());
         }
         other => return Err(unsupported(format!("`type: {}`", other.as_str()))),
@@ -276,6 +317,63 @@ mod tests {
         let config = config::schema::parse(yaml).unwrap();
         let env = |name: &str| (name == "TOKEN").then(|| "t".to_string());
         translate(&config, network, &env, registry)
+    }
+
+    /// `local` deploys a copy of something on `testnet`, given `entry`.
+    fn from_testnet_yaml(entry: &str) -> String {
+        format!(
+            "version: 2\nnetworks:\n  local: {{ accounts: [me] }}\n  testnet:\n    rpc-url: https://rpc.example\n    rpc-headers: {{ X-Api-Key: abc }}\ncontracts:\n  c:\n{entry}    args: {{ admin: \"${{account.me}}\" }}\n    after-deploy: [init]\n    networks:\n      testnet:\n      local: {{ from-network: testnet }}\n"
+        )
+    }
+
+    fn from_network_of(env: Environment) -> FromNetwork {
+        let c = env.contracts.unwrap().shift_remove("c").unwrap();
+        assert!(
+            c.id.is_none(),
+            "a from-network contract is deployed, not referenced"
+        );
+        let resolved = c.resolved.unwrap();
+        assert!(resolved.crate_name.is_none());
+        assert_eq!(resolved.constructor_args, ["--admin", "me"]);
+        assert_eq!(resolved.after_deploy, ["init"]);
+        resolved.from_network.expect("from-network is kept")
+    }
+
+    #[test]
+    fn from_network_contract_fetches_its_wasm_from_that_network() {
+        let yaml = from_testnet_yaml(&format!("    type: contract\n    source: {CONTRACT}\n"));
+        let from = from_network_of(translate_yaml(&yaml, "local").unwrap());
+        assert_eq!(from.network.name, "testnet");
+        assert_eq!(from.network.rpc_url, "https://rpc.example");
+        assert_eq!(
+            from.network.passphrase,
+            stellar_cli::config::network::passphrase::TESTNET
+        );
+        assert_eq!(
+            from.network.rpc_headers,
+            [("X-Api-Key".into(), "abc".into())]
+        );
+        assert_eq!(from.wasm, WasmRef::Contract(CONTRACT.into()));
+    }
+
+    #[test]
+    fn from_network_registry_name_is_looked_up_on_that_network() {
+        let yaml = from_testnet_yaml("    type: registry\n    source: hello\n");
+        let lookup = |name: &str, net: &registry::Network| {
+            assert_eq!(name, "hello");
+            assert_eq!(net.rpc_url, "https://rpc.example");
+            Ok(CONTRACT.to_string())
+        };
+        let from = from_network_of(translate_with_registry(&yaml, "local", &lookup).unwrap());
+        assert_eq!(from.wasm, WasmRef::Contract(CONTRACT.into()));
+    }
+
+    #[test]
+    fn from_network_wasm_hash_is_fetched_by_hash() {
+        let hash = "ab".repeat(32);
+        let yaml = from_testnet_yaml(&format!("    type: wasm-hash\n    source: {hash}\n"));
+        let from = from_network_of(translate_yaml(&yaml, "local").unwrap());
+        assert_eq!(from.wasm, WasmRef::Hash(hash));
     }
 
     #[test]

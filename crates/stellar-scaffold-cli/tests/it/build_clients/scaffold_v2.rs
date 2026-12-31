@@ -266,3 +266,91 @@ fn registry_source_binds_the_looked_up_address() {
         assert!(index.contains(&id), "{index}");
     });
 }
+
+/// `from-network` deploys a fresh copy of a contract that lives on another
+/// network. Both networks here are the test RPC under different names.
+#[test]
+fn from_network_deploys_a_copy() {
+    TestEnv::from("soroban-init-boilerplate", |env| {
+        env.modify_file(
+            "scaffold.yml",
+            &scaffold_yml(
+                "me",
+                "  hello:
+    type: workspace
+    source: soroban-hello-world-contract
+    networks: { test: }
+",
+            ),
+        );
+        let output = build(env);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let contract_id = |index: &str| {
+            index
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("contractId: \""))
+                .and_then(|l| l.strip_suffix("\","))
+                .expect("hello's contract ID in index.ts")
+                .to_string()
+        };
+        let original = contract_id(&index_ts(env));
+
+        let app = env.temp_dir.path().join("copy");
+        std::fs::create_dir(&app).unwrap();
+        let rpc = rpc_url();
+        std::fs::write(
+            app.join("scaffold.yml"),
+            format!(
+                r"version: 2
+networks:
+  test:
+    rpc-url: {rpc}
+    network-passphrase: Standalone Network ; February 2017
+    start-container: false
+  copy:
+    extends: test
+    accounts: [me]
+contracts:
+  hello:
+    type: contract
+    source: {original}
+    networks:
+      test:
+      copy: {{ from-network: test }}
+"
+            ),
+        )
+        .unwrap();
+        let build_copy = || {
+            env.stellar_scaffold_custom_dir("build", &["--network", "copy"], &app)
+                .env("PATH", TestEnv::stellar_path())
+                .output()
+                .expect("Failed to execute command")
+        };
+
+        let output = build_copy();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("from network \"test\""), "{stderr}");
+        let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
+        let copy = contract_id(&index);
+        assert_ne!(
+            copy, original,
+            "a from-network contract is a new deployment"
+        );
+
+        let output = build_copy();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("Contract \"hello\" is up to date"),
+            "{stderr}"
+        );
+        let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
+        assert_eq!(contract_id(&index), copy);
+    });
+}
