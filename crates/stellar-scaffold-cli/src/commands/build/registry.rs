@@ -4,6 +4,8 @@
 use std::io::ErrorKind;
 use std::process::Command;
 
+use super::env_toml::Endpoint;
+
 /// The Registry CLI plugin's binary. Called directly rather than through
 /// `stellar registry`, so a missing plugin is a clear "not found".
 const PROGRAM: &str = "stellar-registry";
@@ -30,25 +32,55 @@ pub struct Network<'a> {
     pub rpc_headers: &'a [(String, String)],
 }
 
+impl<'a> From<&'a Endpoint> for Network<'a> {
+    fn from(e: &'a Endpoint) -> Self {
+        Self {
+            rpc_url: &e.rpc_url,
+            passphrase: &e.passphrase,
+            rpc_headers: &e.rpc_headers,
+        }
+    }
+}
+
 /// The contract address `name` (`[namespace/]name`) is registered to on
 /// `network`, from `stellar registry fetch-contract-id`.
 pub fn fetch_contract_id(name: &str, network: &Network) -> Result<String, String> {
-    run(PROGRAM, &fetch_contract_id_args(name, network), name)
+    let stdout = run(
+        PROGRAM,
+        &args("fetch-contract-id", name, &[], network),
+        name,
+    )?;
+    parse_contract_id(&stdout, name)
 }
 
-/// Arguments for `fetch-contract-id`. The network is always passed
+/// The hash of the Wasm published as `source` (`[namespace/]name[@version]`,
+/// the latest version without one) on `network`, from
+/// `stellar registry fetch-hash`.
+pub fn fetch_wasm_hash(source: &str, network: &Network) -> Result<String, String> {
+    let (name, extra) = match source.split_once('@') {
+        Some((name, version)) => (name, vec!["--version", version]),
+        None => (source, vec![]),
+    };
+    let stdout = run(PROGRAM, &args("fetch-hash", name, &extra, network), source)?;
+    parse_wasm_hash(&stdout, source)
+}
+
+/// Arguments for a lookup of `name`. The network is always passed
 /// explicitly, so the lookup can't drift to `stellar network use`.
-fn fetch_contract_id_args(name: &str, network: &Network) -> Vec<String> {
-    let mut args = vec![
-        "fetch-contract-id".to_string(),
-        name.to_string(),
+fn args(subcommand: &str, name: &str, extra: &[&str], network: &Network) -> Vec<String> {
+    let mut args: Vec<String> = [subcommand, name]
+        .iter()
+        .chain(extra)
+        .map(ToString::to_string)
+        .collect();
+    args.extend([
         "--rpc-url".to_string(),
         network.rpc_url.to_string(),
         "--network-passphrase".to_string(),
         network.passphrase.to_string(),
         "--source-account".to_string(),
         SIMULATION_SOURCE.to_string(),
-    ];
+    ]);
     for (key, value) in network.rpc_headers {
         args.push("--rpc-header".to_string());
         args.push(format!("{key}: {value}"));
@@ -56,6 +88,7 @@ fn fetch_contract_id_args(name: &str, network: &Network) -> Vec<String> {
     args
 }
 
+/// Run a lookup of `name`, returning its stdout.
 fn run(program: &str, args: &[String], name: &str) -> Result<String, String> {
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -71,11 +104,11 @@ fn run(program: &str, args: &[String], name: &str) -> Result<String, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
-            "could not look up `{name}` in the Stellar Registry: {}\n   check the name is deployed on this network (browse https://rgstry.xyz), and that names outside the root registry have their prefix, like `unverified/{name}`",
+            "could not look up `{name}` in the Stellar Registry: {}\n   check it is published on this network (browse https://rgstry.xyz); names in a subregistry need its prefix, like `unverified/`",
             stderr.trim()
         ));
     }
-    parse_contract_id(&String::from_utf8_lossy(&output.stdout), name)
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The printed ID, checked so a changed output format fails here rather
@@ -84,11 +117,21 @@ fn parse_contract_id(stdout: &str, name: &str) -> Result<String, String> {
     let id = stdout.trim().trim_matches('"');
     stellar_strkey::Contract::from_string(id)
         .map(|_| id.to_string())
-        .map_err(|_| {
-            format!(
-                "the Stellar Registry returned `{id}` for `{name}`, which is not a contract address"
-            )
-        })
+        .map_err(|_| unexpected_output(id, name, "a contract address"))
+}
+
+/// The printed hash, checked like [`parse_contract_id`].
+fn parse_wasm_hash(stdout: &str, source: &str) -> Result<String, String> {
+    let hash = stdout.trim().trim_matches('"');
+    if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(hash.to_string())
+    } else {
+        Err(unexpected_output(hash, source, "a Wasm hash"))
+    }
+}
+
+fn unexpected_output(got: &str, name: &str, expected: &str) -> String {
+    format!("the Stellar Registry returned `{got}` for `{name}`, which is not {expected}")
 }
 
 #[cfg(test)]
@@ -106,7 +149,7 @@ mod tests {
             rpc_headers: &headers,
         };
         assert_eq!(
-            fetch_contract_id_args("unverified/hello", &network),
+            args("fetch-contract-id", "unverified/hello", &[], &network),
             [
                 "fetch-contract-id",
                 "unverified/hello",
@@ -133,6 +176,33 @@ mod tests {
             CONTRACT
         );
         assert!(parse_contract_id("oops", "hello").is_err());
+    }
+
+    #[test]
+    fn wasm_hash_args_pin_the_version() {
+        let network = Network {
+            rpc_url: "https://rpc.example",
+            passphrase: "Test SDF Network ; September 2015",
+            rpc_headers: &[],
+        };
+        assert_eq!(
+            args("fetch-hash", "oz/token", &["--version", "0.8.0"], &network)[..4],
+            ["fetch-hash", "oz/token", "--version", "0.8.0"]
+        );
+    }
+
+    #[test]
+    fn output_is_a_wasm_hash() {
+        let hash = "ab".repeat(32);
+        assert_eq!(parse_wasm_hash(&format!("{hash}\n"), "x").unwrap(), hash);
+        assert!(parse_wasm_hash("abc", "x").is_err());
+    }
+
+    #[test]
+    fn failed_lookup_hint_does_not_repeat_the_prefix() {
+        let args = ["-c".to_string(), "exit 1".to_string()];
+        let e = run("sh", &args, "unverified/hello").unwrap_err();
+        assert!(!e.contains("unverified/unverified"), "{e}");
     }
 
     #[test]

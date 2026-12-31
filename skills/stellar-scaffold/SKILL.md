@@ -100,7 +100,7 @@ Rules that trip agents up:
 
 - **The app only depends on a contract on the networks it lists.** Building any other network skips it, and its client is not exported, so imports of it fail to typecheck.
 - **`workspace` on a shared network is an error** (`deploy-not-allowed`). That's deliberate: override the network with `type: contract` pointing at a deployment you made out of band.
-- **`build` supports only `type: workspace`, `type: contract`** (a deployed `C…` address) **and `type: registry`** (a Registry name) today. `asset`, `wasm-file`, `wasm-hash`, `wasm-registry`, `from-network` and `after-deploy-script` pass validation but fail at build time.
+- **`build` supports every `type:`.** `workspace` builds and deploys a crate; `contract` (a `C…` address), `registry` (a Registry name) and `asset` (`native` or `CODE:ISSUER`, for a token client) generate a client bound to an existing contract; `from-network` with `contract`, `registry` or `wasm-hash` deploys a local copy of something on another network. `wasm-file`, `wasm-hash` and `wasm-registry` are types-only: `index.ts` exports the client class (`import { Escrow, options }`, then `new Escrow({ ...options, contractId })`) for contracts the app learns about at runtime. Only `after-deploy-script` passes validation but fails at build time.
 - **Keys are kebab-case.** Unknown keys are errors, with a "did you mean" hint.
 - **`args` values are typed YAML, not shell.** Use `${account.<name>}` for addresses, `${env.VAR}` for secrets. `$(…)` is literal text.
 
@@ -205,7 +205,7 @@ Full command list: [references/cli.md](references/cli.md).
 - **`would be deployed to testnet, which has deploys disabled`**: working as intended. Deploy out of band (Stellar Registry), then point the contract at that deployment with `type: contract`. Don't opt `testnet` into `allow-deploy`.
 - **App works locally, breaks on testnet**: the deployed contract differs from your local build. Rerun `stellar scaffold build --network testnet` and fix the type errors it surfaces in the frontend.
 - **`account <x> is not listed in network <n>'s accounts`**: each network has its own accounts. Add it to `networks.<n>.accounts`, or override `args` for that network.
-- **`no-registry`: looked up in the Stellar Registry on `local`, which has none**: Registry only exists on testnet and mainnet. Override `local` with `type: workspace` (or `type: contract`), or drop `local` from the contract's `networks:`.
+- **`no-registry`: looked up in the Stellar Registry on `local`, which has none**: Registry only exists on testnet and mainnet. Give `local` `from-network: testnet` (plus constructor `args`) to deploy your own copy, override it with `type: workspace` or `type: contract`, or drop `local` from the contract's `networks:`.
 - **`stellar-registry was not found`**: `registry` sources need the Registry CLI. `cargo install --locked stellar-registry-cli`.
 - **Changed constructor `args`, nothing happened**: only Wasm changes redeploy. Stop the dev server, `stellar scaffold clean`, restart.
 - **`STELLAR_SCAFFOLD_ENV is ignored`**: that variable and the `development`/`staging`/`production` environments belong to the legacy `environments.toml`. Use networks and `STELLAR_NETWORK`.
