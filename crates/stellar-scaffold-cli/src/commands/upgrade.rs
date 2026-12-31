@@ -1,14 +1,13 @@
-use crate::arg_parsing::ArgParser;
-use crate::commands::build::env_toml::{Account, Contract, Environment, Network};
+use crate::arg_parsing::{ArgParser, ConstructorArg};
+use crate::config::{CONFIG_FILE, edit};
 use clap::Parser;
 use degit::degit;
-use indexmap::IndexMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::fs::{metadata, read_dir, write};
 use std::io;
 use std::path::{Path, PathBuf};
 use stellar_cli::commands::global::Args;
-use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::{arg_parsing, commands::build, commands::init::instantiate, commands::init::ui_repo};
 use stellar_cli::print::Print;
@@ -42,10 +41,6 @@ pub enum Error {
     NoContractsDirectory,
     #[error("Invalid package name in Cargo.toml")]
     InvalidPackageName,
-    #[error("Failed to parse TOML: {0}")]
-    TomlParseError(#[from] toml_edit::TomlError),
-    #[error("Failed to serialize TOML: {0}")]
-    TomlSerializeError(#[from] toml::ser::Error),
     #[error("Failed to deserialize TOML: {0}")]
     TomlDeserializeError(#[from] toml::de::Error),
     #[error(transparent)]
@@ -64,6 +59,8 @@ pub enum Error {
     Instantiate(#[from] instantiate::Error),
     #[error("Framework selection cancelled")]
     Cancelled,
+    #[error("Couldn't add contracts to the template's {CONFIG_FILE}")]
+    ScaffoldYmlEdit,
 }
 
 impl Cmd {
@@ -94,7 +91,7 @@ impl Cmd {
         let temp_path = temp_dir.path();
 
         printer.infoln("Downloading frontend template...");
-        Self::clone_frontend_template(temp_path)?;
+        Self::clone_frontend_template(temp_path).await?;
 
         // Collapse the UI monorepo to a single chosen framework before copying:
         // `instantiate` promotes `templates/<fw>` to `app/`, drops the rest, and
@@ -109,8 +106,8 @@ impl Cmd {
         printer.infoln("Setting up environment file...");
         self.setup_env_file()?;
 
-        printer.infoln("Creating environments.toml...");
-        self.create_environments_toml(global_args).await?;
+        self.create_scaffold_yml(temp_path, global_args, &printer)
+            .await?;
 
         printer.checkln(format!(
             "Workspace successfully upgraded to scaffold project at {}",
@@ -155,12 +152,17 @@ impl Cmd {
         available.into_iter().nth(index).ok_or(Error::Cancelled)
     }
 
-    fn clone_frontend_template(temp_path: &Path) -> Result<(), Error> {
+    async fn clone_frontend_template(temp_path: &Path) -> Result<(), Error> {
         let temp_str = temp_path
             .to_str()
-            .ok_or(Error::InvalidWorkspacePathEncoding)?;
+            .ok_or(Error::InvalidWorkspacePathEncoding)?
+            .to_owned();
 
-        degit(&ui_repo(), temp_str);
+        // degit runs its own runtime, which panics if dropped inside ours
+        let dest = temp_str.clone();
+        tokio::task::spawn_blocking(move || degit(&ui_repo(), &dest))
+            .await
+            .expect("Blocking task panicked");
 
         if metadata(temp_path).is_err() || read_dir(temp_path)?.next().is_none() {
             return Err(Error::DegitError(format!(
@@ -173,7 +175,8 @@ impl Cmd {
 
     fn copy_frontend_files(&self, temp_path: &Path) -> Result<(), Error> {
         // Files and directories to skip (don't copy from template)
-        let skip_items = ["contracts", "environments.toml", "Cargo.toml"];
+        // `scaffold.yml` lists the template's contracts; it's written separately
+        let skip_items = ["contracts", "environments.toml", CONFIG_FILE, "Cargo.toml"];
 
         // Copy all items from template except the ones we want to skip
         for entry in read_dir(temp_path)? {
@@ -211,99 +214,42 @@ impl Cmd {
         Ok(())
     }
 
-    async fn create_environments_toml(
+    /// Write `scaffold.yml` from the template's, with its contracts replaced
+    /// by the workspace's own crates. A project that already has a config is
+    /// left alone.
+    async fn create_scaffold_yml(
         &self,
+        temp_path: &Path,
         global_args: &stellar_cli::commands::global::Args,
+        printer: &Print,
     ) -> Result<(), Error> {
-        let env_path = self.workspace_path.join("environments.toml");
-
-        // Don't overwrite existing environments.toml
-        if env_path.exists() {
-            return Ok(());
+        let config_path = self.workspace_path.join(CONFIG_FILE);
+        for existing in [CONFIG_FILE, "environments.toml"] {
+            if self.workspace_path.join(existing).exists() {
+                printer.infoln(format!("Keeping existing {existing}"));
+                return Ok(());
+            }
         }
 
-        // Discover contracts by looking in contracts/ directory
+        printer.infoln(format!("Creating {CONFIG_FILE}..."));
         let contracts = self.discover_contracts(global_args)?;
 
         // Build contracts to get WASM files for constructor arg analysis
         self.build_contracts(global_args).await?;
 
-        // Get constructor args for each contract
-        let contract_configs = contracts
-            .iter()
-            .map(|contract_name| {
-                let constructor_args = self.get_constructor_args(contract_name)?;
-                Ok((
-                    contract_name.clone().into_boxed_str(),
-                    Contract {
-                        constructor_args,
-                        ..Default::default()
-                    },
-                ))
+        let contracts = contracts
+            .into_iter()
+            .map(|name| {
+                let args = self.get_constructor_args(&name)?;
+                Ok((name, args))
             })
-            .collect::<Result<IndexMap<_, _>, Error>>()?;
+            .collect::<Result<Vec<_>, Error>>()?;
 
-        let env_config = Environment {
-            accounts: Some(vec![Account {
-                name: "default".to_string(),
-                default: true,
-            }]),
-            network: Network {
-                name: None,
-                rpc_url: Some("http://localhost:8000/rpc".to_string()),
-                network_passphrase: Some("Standalone Network ; February 2017".to_string()),
-                rpc_headers: None,
-                run_locally: true,
-                allow_http: None,
-            },
-            contracts: (!contract_configs.is_empty()).then_some(contract_configs),
-            extensions: vec![],
-            from_scaffold_yml: false,
-        };
-
-        let mut doc = DocumentMut::new();
-
-        // Add development environment
-        let mut dev_table = Table::new();
-
-        // Add accounts
-        let mut accounts_array = toml_edit::Array::new();
-        accounts_array.push("default");
-        dev_table["accounts"] = Item::Value(accounts_array.into());
-
-        // Add network
-        let mut network_table = Table::new();
-        network_table["rpc-url"] = value(env_config.network.rpc_url.as_ref().unwrap());
-        network_table["network-passphrase"] =
-            value(env_config.network.network_passphrase.as_ref().unwrap());
-        network_table["run-locally"] = value(env_config.network.run_locally);
-        dev_table["network"] = Item::Table(network_table);
-
-        // Add contracts
-        let contracts_table = env_config
-            .contracts
-            .as_ref()
-            .map(|contracts| {
-                contracts
-                    .iter()
-                    .map(|(name, config)| {
-                        let mut contract_constructor_args = Table::new();
-                        if let Some(args) = &config.constructor_args {
-                            contract_constructor_args["constructor_args"] = value(args);
-                        }
-                        // Convert hyphens to underscores for contract names in TOML
-                        let contract_key = name.replace('-', "_");
-                        (contract_key, Item::Table(contract_constructor_args))
-                    })
-                    .collect::<Table>()
-            })
-            .unwrap_or_default();
-
-        dev_table["contracts"] = Item::Table(contracts_table);
-
-        doc["development"] = Item::Table(dev_table);
-
-        write(&env_path, doc.to_string())?;
+        let template = fs::read_to_string(temp_path.join(CONFIG_FILE))
+            .unwrap_or_else(|_| DEFAULT_SCAFFOLD_YML.to_string());
+        let contents = edit::replace_contracts(&template, &contracts_yaml(&contracts))
+            .ok_or(Error::ScaffoldYmlEdit)?;
+        write(&config_path, contents)?;
 
         Ok(())
     }
@@ -329,7 +275,7 @@ impl Cmd {
                 }
 
                 // parse and extract package.name, propagating any toml errors
-                let tv = content.parse::<toml::Value>()?;
+                let tv = content.parse::<toml::Table>()?;
                 let name = tv
                     .get("package")
                     .and_then(|p| p.get("name"))
@@ -407,7 +353,7 @@ impl Cmd {
         Ok(())
     }
 
-    fn get_constructor_args(&self, contract_name: &str) -> Result<Option<String>, Error> {
+    fn get_constructor_args(&self, contract_name: &str) -> Result<Vec<ConstructorArg>, Error> {
         let wasm_path = wasm_file(&self.workspace_path, contract_name);
 
         if !wasm_path.exists() {
@@ -434,6 +380,46 @@ impl Cmd {
     }
 }
 
+/// Fallback config when the template has no `scaffold.yml`: one local
+/// network whose first account signs deploys.
+const DEFAULT_SCAFFOLD_YML: &str = "version: 2\n\nnetworks:\n  local:\n    accounts: [me]\n";
+
+/// The `contracts:` block deploying each workspace crate to the local
+/// network. Blank constructor args are written as `~` with a TODO, which
+/// `build` omits, so required ones fail until filled in.
+fn contracts_yaml(contracts: &[(String, Vec<ConstructorArg>)]) -> String {
+    if contracts.is_empty() {
+        return "contracts: {}\n".to_string();
+    }
+    let mut out = "contracts:\n".to_string();
+    for (name, args) in contracts {
+        let _ = write!(
+            out,
+            "  {name}:\n    networks:\n      local:\n        type: workspace\n        source: {name}\n"
+        );
+        if !args.is_empty() {
+            out.push_str("        args:\n");
+        }
+        for (arg, value) in args {
+            let value = value
+                .as_deref()
+                .map_or_else(|| "~ # TODO: fill in".to_string(), yaml_value);
+            let _ = writeln!(out, "          {arg}: {value}");
+        }
+    }
+    out
+}
+
+/// A typed value as YAML: JSON (numbers, bools, lists, objects, quoted
+/// strings) is valid YAML as written; anything else is quoted as a string.
+fn yaml_value(raw: &str) -> String {
+    if serde_json::from_str::<serde_json::Value>(raw).is_ok() {
+        raw.to_string()
+    } else {
+        serde_json::Value::from(raw).to_string()
+    }
+}
+
 /// Where `build` left `contract_name`'s Wasm: in cargo's target directory,
 /// which `.cargo/config.toml` or `CARGO_TARGET_DIR` may move out of
 /// `workspace_path`.
@@ -446,7 +432,72 @@ fn wasm_file(workspace_path: &Path, contract_name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::wasm_file;
+    use super::{contracts_yaml, wasm_file, yaml_value};
+    use crate::config::{edit, schema};
+
+    #[test]
+    fn contracts_yaml_deploys_each_crate_locally() {
+        let contracts = vec![
+            ("counter".to_string(), vec![]),
+            (
+                "token".to_string(),
+                vec![
+                    ("name".to_string(), Some("My Token".to_string())),
+                    (
+                        "supply".to_string(),
+                        Some("1000000000000000000000000".to_string()),
+                    ),
+                    ("admin".to_string(), None),
+                ],
+            ),
+        ];
+        assert_eq!(
+            contracts_yaml(&contracts),
+            "contracts:
+  counter:
+    networks:
+      local:
+        type: workspace
+        source: counter
+  token:
+    networks:
+      local:
+        type: workspace
+        source: token
+        args:
+          name: \"My Token\"
+          supply: 1000000000000000000000000
+          admin: ~ # TODO: fill in
+"
+        );
+    }
+
+    #[test]
+    fn contracts_yaml_parses_as_version_2() {
+        let contracts = vec![(
+            "token".to_string(),
+            vec![
+                ("owner".to_string(), Some("GABC: #1".to_string())),
+                ("meta".to_string(), Some(r#"{"a":[1,2]}"#.to_string())),
+            ],
+        )];
+        let yaml = edit::replace_contracts(
+            "version: 2\nnetworks:\n  local: {}\n",
+            &contracts_yaml(&contracts),
+        )
+        .unwrap();
+        let config = schema::parse(&yaml).unwrap();
+        assert!(config.contracts.get("token").is_some());
+    }
+
+    #[test]
+    fn yaml_value_quotes_only_non_json() {
+        assert_eq!(yaml_value("42"), "42");
+        assert_eq!(yaml_value("true"), "true");
+        assert_eq!(yaml_value(r#""hi""#), r#""hi""#);
+        assert_eq!(yaml_value("GABC"), r#""GABC""#);
+        assert_eq!(yaml_value("a: b # c"), r#""a: b # c""#);
+    }
 
     #[test]
     fn wasm_is_read_from_cargos_configured_target_dir() {
