@@ -100,6 +100,29 @@ pub fn disable_clients(contents: &str) -> Option<String> {
         .then_some(out)
 }
 
+/// Replace the top-level `contracts:` block with `block`, which must start
+/// with `contracts:`, or append it when the file has none. Comments above the
+/// block and after its last entry are kept. `None` if the file's layout can't
+/// be edited safely or the result doesn't parse.
+pub fn replace_contracts(contents: &str, block: &str) -> Option<String> {
+    let mut lines: Vec<String> = contents.lines().map(str::to_string).collect();
+    let new: Vec<String> = block.lines().map(str::to_string).collect();
+    if let Some(range) = top_level_block(&lines, "contracts") {
+        let (start, end) = range.ok()?;
+        // Trailing comments belong to whatever follows the block
+        let end = last_content_line(&lines, start, end) + 1;
+        lines.splice(start..end, new);
+    } else {
+        if lines.last().is_some_and(|l| !l.is_empty()) {
+            lines.push(String::new());
+        }
+        lines.extend(new);
+    }
+
+    let out = join(&lines, contents);
+    probe(&out).map(|_| out)
+}
+
 /// Line range of a top-level `name:` block: its header line and the exclusive
 /// end, where the next top-level key starts. Comments at column 0 don't end
 /// the block. `Err` when the value is written inline (`name: {…}`).
@@ -171,7 +194,7 @@ fn join(lines: &[String], original: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{disable_clients, set_project_key};
+    use super::{disable_clients, replace_contracts, set_project_key};
 
     const TEMPLATE: &str = "version: 2
 
@@ -285,6 +308,38 @@ contracts:
             disable_clients(yaml).unwrap(),
             "version: 2\r\ncontracts:\r\n  a:\r\n    client: false\r\n    type: workspace\r\n"
         );
+    }
+
+    #[test]
+    fn replace_contracts_swaps_the_block_and_keeps_comments() {
+        let block = "contracts:\n  counter:\n    networks:\n      local:\n        type: workspace\n        source: counter\n";
+        let out = replace_contracts(TEMPLATE, block).unwrap();
+        assert!(out.ends_with(&format!("# Contracts\n{block}")));
+        assert!(!out.contains("guess-the-number"));
+        assert!(out.contains("# Stellar Networks\nnetworks:\n  local:\n    accounts: [me]\n"));
+    }
+
+    #[test]
+    fn replace_contracts_keeps_comments_before_the_next_section() {
+        let yaml =
+            "version: 2\ncontracts:\n  a:\n    type: workspace\n\n# Extensions\nextensions: []\n";
+        assert_eq!(
+            replace_contracts(yaml, "contracts: {}").unwrap(),
+            "version: 2\ncontracts: {}\n\n# Extensions\nextensions: []\n"
+        );
+    }
+
+    #[test]
+    fn replace_contracts_appends_when_missing() {
+        assert_eq!(
+            replace_contracts("version: 2\n", "contracts: {}").unwrap(),
+            "version: 2\n\ncontracts: {}\n"
+        );
+    }
+
+    #[test]
+    fn replace_contracts_rejects_unparsable_block() {
+        assert!(replace_contracts(TEMPLATE, "contracts:\n  a: [\n").is_none());
     }
 
     #[test]
