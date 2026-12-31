@@ -267,8 +267,52 @@ fn registry_source_binds_the_looked_up_address() {
     });
 }
 
+/// The Wasm that building the boilerplate's hello contract produced.
+fn hello_wasm(env: &TestEnv) -> std::path::PathBuf {
+    walkdir::WalkDir::new(env.cwd.join("target"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|e| e.file_name() == "soroban_hello_world_contract.wasm")
+        .expect("hello's built Wasm")
+        .into_path()
+}
+
+fn wasm_hash(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(std::fs::read(path).unwrap()))
+}
+
+/// A directory holding a fake `stellar-registry` that prints `output` for
+/// any lookup, standing in for the Registry the standalone network lacks.
+#[cfg(unix)]
+fn fake_registry(env: &TestEnv, output: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = env.temp_dir.path().join("fake-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let script = bin.join("stellar-registry");
+    std::fs::write(&script, format!("#!/bin/sh\necho {output}\n")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// The `contractId` that `index.ts` binds client `name` to.
+fn contract_id_of(index: &str, name: &str) -> String {
+    index
+        .split(&format!("export const {name} = "))
+        .nth(1)
+        .and_then(|rest| {
+            rest.lines()
+                .find_map(|l| l.trim().strip_prefix("contractId: \""))
+        })
+        .and_then(|l| l.strip_suffix("\","))
+        .unwrap_or_else(|| panic!("{name}'s contract ID in index.ts:\n{index}"))
+        .to_string()
+}
+
 /// `from-network` deploys a fresh copy of a contract that lives on another
-/// network. Both networks here are the test RPC under different names.
+/// network, found by address, by Wasm hash, or by Registry name. Both
+/// networks here are the test RPC under different names.
+#[cfg(unix)]
 #[test]
 fn from_network_deploys_a_copy() {
     TestEnv::from("soroban-init-boilerplate", |env| {
@@ -289,15 +333,9 @@ fn from_network_deploys_a_copy() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let contract_id = |index: &str| {
-            index
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("contractId: \""))
-                .and_then(|l| l.strip_suffix("\","))
-                .expect("hello's contract ID in index.ts")
-                .to_string()
-        };
-        let original = contract_id(&index_ts(env));
+        let original = contract_id_of(&index_ts(env), "hello");
+        let hash = wasm_hash(&hello_wasm(env));
+        let bin = fake_registry(env, &original);
 
         let app = env.temp_dir.path().join("copy");
         std::fs::create_dir(&app).unwrap();
@@ -315,11 +353,21 @@ networks:
     extends: test
     accounts: [me]
 contracts:
-  hello:
+  by_address:
     type: contract
     source: {original}
     networks:
       test:
+      copy: {{ from-network: test }}
+  by_hash:
+    type: wasm-hash
+    source: {hash}
+    networks:
+      copy: {{ from-network: test }}
+  by_name:
+    type: registry
+    source: hello
+    networks:
       copy: {{ from-network: test }}
 "
             ),
@@ -327,31 +375,49 @@ contracts:
         .unwrap();
         let build_copy = || {
             env.stellar_scaffold_custom_dir("build", &["--network", "copy"], &app)
-                .env("PATH", TestEnv::stellar_path())
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), TestEnv::stellar_path()),
+                )
+                // Any address: the standalone network has no verified Registry.
+                .env("STELLAR_REGISTRY_CONTRACT_ID", &original)
                 .output()
                 .expect("Failed to execute command")
         };
+        // Client names, and the camelCase consts `index.ts` exports them as.
+        let names = ["by_address", "by_hash", "by_name"];
+        let consts = ["byAddress", "byHash", "byName"];
 
         let output = build_copy();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
-        assert!(stderr.contains("from network \"test\""), "{stderr}");
-        let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
-        let copy = contract_id(&index);
-        assert_ne!(
-            copy, original,
-            "a from-network contract is a new deployment"
-        );
-
-        let output = build_copy();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stderr}");
-        assert!(
-            stderr.contains("Contract \"hello\" is up to date"),
+        assert_eq!(
+            stderr.matches("from network \"test\"").count(),
+            3,
             "{stderr}"
         );
         let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
-        assert_eq!(contract_id(&index), copy);
+        let copies: Vec<String> = consts.iter().map(|n| contract_id_of(&index, n)).collect();
+        for (name, copy) in names.iter().zip(&copies) {
+            assert_ne!(copy, &original, "{name} is a new deployment");
+        }
+        assert!(
+            copies[0] != copies[1] && copies[1] != copies[2] && copies[0] != copies[2],
+            "each copy is its own deployment: {copies:?}"
+        );
+
+        let output = build_copy();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        for name in names {
+            assert!(
+                stderr.contains(&format!("Contract \"{name}\" is up to date")),
+                "{stderr}"
+            );
+        }
+        let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
+        let rebuilt: Vec<String> = consts.iter().map(|n| contract_id_of(&index, n)).collect();
+        assert_eq!(rebuilt, copies);
     });
 }
 
@@ -398,9 +464,6 @@ fn asset_source_deploys_and_binds_its_contract() {
 #[cfg(unix)]
 #[test]
 fn types_only_sources_export_their_client_class() {
-    use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
-
     TestEnv::from("soroban-init-boilerplate", |env| {
         env.modify_file(
             "scaffold.yml",
@@ -420,22 +483,13 @@ fn types_only_sources_export_their_client_class() {
             String::from_utf8_lossy(&output.stderr)
         );
         // Deploying `hello` installed this Wasm on the test network.
-        let wasm = walkdir::WalkDir::new(env.cwd.join("target"))
-            .into_iter()
-            .filter_map(Result::ok)
-            .find(|e| e.file_name() == "soroban_hello_world_contract.wasm")
-            .expect("hello's built Wasm")
-            .into_path();
-        let hash = hex::encode(Sha256::digest(std::fs::read(&wasm).unwrap()));
+        let wasm = hello_wasm(env);
+        let hash = wasm_hash(&wasm);
 
         let app = env.temp_dir.path().join("types-only");
         std::fs::create_dir(&app).unwrap();
         std::fs::copy(&wasm, app.join("hello.wasm")).unwrap();
-        let bin = env.temp_dir.path().join("fake-bin");
-        std::fs::create_dir(&bin).unwrap();
-        let script = bin.join("stellar-registry");
-        std::fs::write(&script, format!("#!/bin/sh\necho {hash}\n")).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = fake_registry(env, &hash);
         std::fs::write(
             app.join("scaffold.yml"),
             scaffold_yml(
