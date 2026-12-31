@@ -44,7 +44,7 @@ Options:
 
 - `--from <example>`: Clone a contract from one of two example sets, selected by prefix:
   - `oz/<name>` — an [OpenZeppelin stellar-contracts](https://github.com/OpenZeppelin/stellar-contracts) example, e.g. `--from oz/nft-royalties`
-  - `stellar/<name>` — a [soroban-examples](https://github.com/stellar-scaffold/soroban-examples) contract, e.g. `--from stellar/hello-world`
+  - `stellar/<name>` — a [soroban-examples](https://github.com/stellar/soroban-examples) contract, e.g. `--from stellar/hello_world`
 - `--ls`: List available contract examples
 - `--from-wizard`: Open the OpenZeppelin Contract Wizard in your browser
 - `-o <output>` or `--output <output>`: Output directory for the generated contract (defaults to `contracts/<example-name>`)
