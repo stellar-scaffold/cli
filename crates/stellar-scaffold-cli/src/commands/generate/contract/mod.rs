@@ -92,7 +92,7 @@ pub enum Error {
     #[error("Failed to fetch workspace Cargo.toml")]
     CargoError,
     #[error(
-        "Dependency version mismatch for {0}: example version {1} doesn't match manifest version {2}"
+        "Dependency version mismatch for {0}: example version {1} doesn't match manifest version {2}. Use --force to add it anyway (it may not compile)"
     )]
     DependencyVersionMismatch(String, u32, u32),
     #[error("Missing workspace package")]
@@ -159,9 +159,46 @@ impl Cmd {
             return Err(Error::OzExampleNotFound(example_name.to_string()));
         }
 
-        // Create destination and copy example contents
+        // Copying merges into an existing directory, which isn't ours to remove
+        if dest_path.exists() {
+            return Self::copy_oz_example(
+                &example_source_path,
+                tag_name,
+                dest_path,
+                global_args,
+                printer,
+            );
+        }
+        remove_on_error(
+            dest_path,
+            Self::copy_oz_example(
+                &example_source_path,
+                tag_name,
+                dest_path,
+                global_args,
+                printer,
+            ),
+        )?;
+
+        printer.checkln(format!(
+            "Successfully downloaded example '{example_name}' to {}",
+            dest_path.display()
+        ));
+        Self::print_scaffold_yml_hint(dest_path, printer);
+        Ok(())
+    }
+
+    /// Copy the example into `dest_path` and add its dependencies to the
+    /// workspace.
+    fn copy_oz_example(
+        example_source_path: &Path,
+        tag_name: &str,
+        dest_path: &Path,
+        global_args: &global::Args,
+        printer: &Print,
+    ) -> Result<(), Error> {
         fs::create_dir_all(dest_path)?;
-        Self::copy_directory_contents(&example_source_path, Path::new(&dest_path))?;
+        Self::copy_directory_contents(example_source_path, dest_path)?;
 
         // Read and update workspace Cargo.toml
         // Use dest_path (the project's contract directory) rather than
@@ -172,7 +209,7 @@ impl Cmd {
         if let Ok(workspace_cargo_path) = workspace_cargo_path {
             Self::update_workspace_dependencies(
                 &workspace_cargo_path,
-                &example_source_path,
+                example_source_path,
                 tag_name,
                 global_args,
             )?;
@@ -181,12 +218,6 @@ impl Cmd {
             printer
                 .println("   You'll need to manually add required dependencies to your workspace.");
         }
-
-        printer.checkln(format!(
-            "Successfully downloaded example '{example_name}' to {}",
-            dest_path.display()
-        ));
-        Self::print_scaffold_yml_hint(dest_path, printer);
         Ok(())
     }
 
@@ -214,9 +245,23 @@ impl Cmd {
             }
         }
 
-        // Create destination and copy example contents
+        remove_on_error(
+            dest_path,
+            self.copy_soroban_example(&example_source_path, example_name, dest_path, printer),
+        )
+    }
+
+    /// Copy the example into `dest_path` and adapt its manifest to the
+    /// workspace.
+    fn copy_soroban_example(
+        &self,
+        example_source_path: &Path,
+        example_name: &str,
+        dest_path: &Path,
+        printer: &Print,
+    ) -> Result<(), Error> {
         fs::create_dir_all(dest_path)?;
-        Self::copy_directory_contents(&example_source_path, Path::new(&dest_path))?;
+        Self::copy_directory_contents(example_source_path, dest_path)?;
 
         match fs::remove_file(dest_path.join("Cargo.lock")) {
             Ok(..) => {}
@@ -682,11 +727,11 @@ members = []
         }
 
         printer.println("\nUsage:");
-        printer.println("   stellar-scaffold generate contract --from <example-name>");
+        printer.println("   stellar scaffold generate contract --from <example-name>");
         printer.println(
-            "   Example (soroban-examples): stellar-scaffold generate contract --from stellar/hello-world",
+            "   Example (soroban-examples): stellar scaffold generate contract --from stellar/hello_world",
         );
-        printer.println("   Example (OpenZeppelin examples): stellar-scaffold generate contract --from oz/nft-royalties");
+        printer.println("   Example (OpenZeppelin examples): stellar scaffold generate contract --from oz/nft-royalties");
 
         Ok(())
     }
@@ -932,6 +977,15 @@ members = []
     }
 }
 
+/// Remove `dest_path` if `result` failed, so cargo, which globs
+/// `contracts/*` into the workspace, never builds a half-integrated example.
+fn remove_on_error(dest_path: &Path, result: Result<(), Error>) -> Result<(), Error> {
+    if result.is_err() {
+        let _ = fs::remove_dir_all(dest_path);
+    }
+    result
+}
+
 struct ExamplesInfo {
     oz_examples_path: PathBuf,
     oz_version_tag: String,
@@ -1118,6 +1172,38 @@ mod tests {
     fn test_oz_existing_version_deps_left_alone() {
         let deps = workspace_deps_after_update("stellar-tokens = \"0.7.2\"\n");
         assert_eq!(deps["stellar-tokens"], Simple("0.7.2".to_string()));
+    }
+
+    #[test]
+    fn test_soroban_example_removed_when_dependencies_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"contracts/*\"]\n\n[workspace.package]\nedition = \"2024\"\n\n\
+             [workspace.dependencies]\nsoroban-sdk = \"27.0.0\"\n",
+        )
+        .unwrap();
+        let example = dir.path().join("cache/hello_world");
+        fs::create_dir_all(example.join("src")).unwrap();
+        fs::write(example.join("src/lib.rs"), "").unwrap();
+        fs::write(
+            example.join("Cargo.toml"),
+            "[package]\nname = \"hello\"\nversion = \"0.0.0\"\n\n[dependencies]\nsoroban-sdk = \"28.0.0\"\n",
+        )
+        .unwrap();
+
+        let dest = dir.path().join("contracts/hello_world");
+        let result = create_test_cmd(None, false, false).generate_soroban_example(
+            "hello_world",
+            &dir.path().join("cache"),
+            &dest,
+            &Print::new(true),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::DependencyVersionMismatch(_, 28, 27))
+        ));
+        assert!(!dest.exists());
     }
 
     #[test]
