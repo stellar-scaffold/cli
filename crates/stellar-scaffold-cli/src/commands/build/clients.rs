@@ -3,7 +3,7 @@ use super::env_toml::Network;
 use crate::arg_parsing;
 use crate::arg_parsing::ArgParser;
 use crate::commands::build::clients::Error::UpgradeArgsError;
-use crate::commands::build::env_toml::{self, Environment, FromNetwork, WasmRef};
+use crate::commands::build::env_toml::{self, Environment, FromNetwork, TypesOnly, WasmRef};
 use crate::commands::{PackageManager, PackageManagerSpec};
 use crate::config::schema::Project;
 use crate::config::source::same_crate;
@@ -12,6 +12,7 @@ use crate::state::{self, ContractState, State};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json;
+use sha2::{Digest, Sha256};
 use shlex::split;
 use std::hash::Hash;
 use std::path::Path;
@@ -171,6 +172,10 @@ pub enum Error {
     SpecError(#[from] stellar_cli::get_spec::contract_spec::Error),
     #[error(transparent)]
     Strkey(#[from] stellar_strkey::DecodeError),
+    #[error("⛔ ️{0}")]
+    TypesOnlySource(String),
+    #[error("⛔ ️could not deploy the Stellar Asset Contract: {0}")]
+    AssetDeploy(String),
     #[error("Missing Workspace")]
     MissingWorkspace,
     #[error("⛔ ️failed to deploy or generate clients for: {}", .0.join(", "))]
@@ -327,7 +332,7 @@ impl Builder {
     fn codegen_ctx(
         &self,
         name: &str,
-        contract_id: &str,
+        contract_id: Option<&str>,
         wasm_hash: Option<&str>,
         ts_package_dir: PathBuf,
         src_template_path: PathBuf,
@@ -337,7 +342,7 @@ impl Builder {
                 name,
                 self.get_wasm_path(name),
                 wasm_hash.unwrap_or(""),
-                Some(contract_id.to_string()),
+                contract_id.map(str::to_string),
                 None,
             ),
             ts_package_dir,
@@ -520,10 +525,20 @@ impl Builder {
             {
                 continue;
             }
+            let types_only = self
+                .env
+                .contracts
+                .as_ref()
+                .and_then(|contracts| contracts.get(name.as_str()))
+                .is_some_and(|contract| contract.types_only().is_some());
+            if types_only {
+                clients.push((name.clone(), None));
+                continue;
+            }
             let Some(contract_id) = self.resolve_contract_id(name) else {
                 continue;
             };
-            clients.push((name.clone(), contract_id));
+            clients.push((name.clone(), Some(contract_id)));
         }
 
         // Plain HTTP default only for the local network, or if the network opts in
@@ -548,10 +563,14 @@ impl Builder {
     async fn generate_contract_bindings(
         &self,
         name: &str,
-        contract_id: &str,
+        source: BindingSource<'_>,
         wasm_hash: Option<&str>,
         rebuild: bool,
     ) -> Result<(), Error> {
+        let contract_id = match source {
+            BindingSource::Contract(id) => Some(id),
+            BindingSource::Wasm(_) | BindingSource::WasmHash(_) => None,
+        };
         let network = &self.network;
         let printer = self.printer();
         let workspace_root = &self.workspace_root;
@@ -592,21 +611,30 @@ impl Builder {
                 let temp_dir_display = temp_dir.display();
                 let config_dir = self.get_config_dir()?;
 
-                let bindings_cmd = cli::contract::bindings::typescript::Cmd::parse_arg_vec(&[
-                    "--contract-id",
-                    contract_id,
-                    "--output-dir",
-                    temp_dir.to_str().expect("we do not support non-utf8 paths"),
-                    "--config-dir",
-                    config_dir
-                        .to_str()
-                        .expect("we do not support non-utf8 paths"),
-                    "--overwrite",
-                    "--rpc-url",
-                    &network.rpc_url,
-                    "--network-passphrase",
-                    &network.network_passphrase,
-                ])?;
+                // Built directly rather than parsed, so env fallbacks such as
+                // `STELLAR_CONTRACT_ID` can't add a second, conflicting source.
+                let mut fetch = FetchArgs {
+                    network: to_args(network),
+                    locator: stellar_cli::config::locator::Args {
+                        config_dir: Some(config_dir.clone()),
+                    },
+                    ..FetchArgs::default()
+                };
+                match source {
+                    BindingSource::Contract(id) => {
+                        let id = Contract::from_string(id)
+                            .map_err(|_| Error::InvalidContractID(id.to_string()))?;
+                        fetch.contract_id =
+                            Some(stellar_cli::config::UnresolvedContract::Resolved(id));
+                    }
+                    BindingSource::Wasm(path) => fetch.wasm = Some(path.to_path_buf()),
+                    BindingSource::WasmHash(hash) => fetch.wasm_hash = Some(hash.to_string()),
+                }
+                let bindings_cmd = cli::contract::bindings::typescript::Cmd {
+                    wasm_or_hash_or_contract_id: fetch,
+                    output_dir: temp_dir.clone(),
+                    overwrite: true,
+                };
                 bindings_cmd.execute(true).await?;
 
                 printer.infoln(format!(
@@ -808,6 +836,19 @@ impl Builder {
             return Ok(());
         };
         for (name, settings) in contracts {
+            if let Some(source) = settings.types_only() {
+                if !settings.client {
+                    continue;
+                }
+                match self.generate_types_only(name, source).await {
+                    Ok(()) => {}
+                    Err(e) => {
+                        printer.errorln(format!("Failed to generate client for: {name}: {e}"));
+                        failed.push(name.to_string());
+                    }
+                }
+                continue;
+            }
             // Skipped when this build compiled a subset, e.g. `--package`.
             if settings
                 .crate_name()
@@ -816,6 +857,17 @@ impl Builder {
                 continue;
             }
             if let Some(id) = &settings.id {
+                // Checked before the up-to-date skip: a restarted local
+                // network loses its asset contracts but keeps the client.
+                if let Some(asset) = settings.deploy_asset()
+                    && let Err(e) = self.ensure_asset_contract(name, asset, id).await
+                {
+                    printer.errorln(format!(
+                        "Failed to deploy the asset contract for: {name}: {e}"
+                    ));
+                    failed.push(name.to_string());
+                    continue;
+                }
                 // A referenced contract without a client has nothing to build.
                 if !settings.client {
                     continue;
@@ -868,7 +920,7 @@ impl Builder {
                 if stellar_strkey::Contract::from_string(id).is_err() {
                     return Err(Error::InvalidContractID(id.clone()));
                 }
-                self.generate_contract_bindings(name, id, None, true)
+                self.generate_contract_bindings(name, BindingSource::Contract(id), None, true)
                     .await?;
             } else {
                 return Err(Error::MissingContractID(name.to_string()));
@@ -1081,13 +1133,98 @@ impl Builder {
         if settings.client {
             self.generate_contract_bindings(
                 name,
-                &contract_id.to_string(),
+                BindingSource::Contract(&contract_id.to_string()),
                 wasm_hash.as_deref(),
                 needs_rebuild,
             )
             .await?;
         }
 
+        Ok(())
+    }
+
+    /// Generate a types-only client from `source`, unless the client on disk
+    /// was already generated from the same Wasm.
+    async fn generate_types_only(&self, name: &str, source: &TypesOnly) -> Result<(), Error> {
+        let printer = self.printer();
+        let file;
+        let (binding, hash) = match source {
+            TypesOnly::File(path) => {
+                file = self.workspace_root.join(path);
+                let wasm = std::fs::read(&file).map_err(|e| {
+                    Error::TypesOnlySource(format!("could not read {}: {e}", file.display()))
+                })?;
+                (
+                    BindingSource::Wasm(&file),
+                    hex::encode(Sha256::digest(&wasm)),
+                )
+            }
+            TypesOnly::Hash(hash) => (BindingSource::WasmHash(hash), hash.clone()),
+        };
+        let stamp = self
+            .workspace_root
+            .join(state::DIR)
+            .join("types-only")
+            .join(format!("{name}.hash"));
+        let client_dir = self
+            .workspace_root
+            .join(&self.project.clients_dir)
+            .join(name);
+        if client_dir.exists() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == hash) {
+            printer.checkln(format!("Client {name:?} is up to date"));
+            return Ok(());
+        }
+        self.generate_contract_bindings(name, binding, Some(&hash), true)
+            .await?;
+        if let Some(dir) = stamp.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&stamp, &hash)?;
+        printer.checkln(format!(
+            "Successfully generated types-only client for: {name}"
+        ));
+        Ok(())
+    }
+
+    /// Deploy `asset`'s Stellar Asset Contract (at `contract_id`) unless the
+    /// network already has it.
+    async fn ensure_asset_contract(
+        &self,
+        name: &str,
+        asset: &str,
+        contract_id: &str,
+    ) -> Result<(), Error> {
+        let id = Contract::from_string(contract_id)
+            .map_err(|_| Error::InvalidContractID(contract_id.to_string()))?;
+        match self
+            .network
+            .rpc_client()?
+            .get_contract_instance(&id.0)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(soroban_rpc::Error::NotFound(..)) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let cmd = cli::contract::deploy::asset::Cmd {
+            asset: asset
+                .parse()
+                .map_err(|e| Error::AssetDeploy(format!("`{asset}`: {e}")))?,
+            config: self.config(),
+            resources: stellar_cli::resources::Args::default(),
+            alias: None,
+            build_only: false,
+        };
+        cmd.execute(
+            &cmd.config,
+            self.global_args.quiet,
+            self.global_args.no_cache,
+        )
+        .await
+        .map_err(|e| Error::AssetDeploy(e.to_string()))?;
+        self.printer().checkln(format!(
+            "Deployed the Stellar Asset Contract for {name:?} ({asset})"
+        ));
         Ok(())
     }
 
@@ -1537,8 +1674,21 @@ fn binding_targets(source: &str, contract_id: &str) -> bool {
 /// pairs in export order. Each Binding package is imported by relative paths so
 /// the file works from any `clients_dir`, and network values are written as
 /// JSON string literals so any passphrase or URL is escaped.
+/// What a Binding package is generated from.
+#[derive(Clone, Copy)]
+enum BindingSource<'a> {
+    /// A deployed contract, by `C…` address.
+    Contract(&'a str),
+    /// A local `.wasm` file, for a types-only client.
+    Wasm(&'a Path),
+    /// A Wasm installed on the network, for a types-only client.
+    WasmHash(&'a str),
+}
+
+/// `clients` pairs each Binding package with its contract ID, or `None` for
+/// a types-only client, whose class is exported for the app to bind itself.
 fn render_clients_index(
-    clients: &[(String, String)],
+    clients: &[(String, Option<String>)],
     passphrase: &str,
     rpc_url: &str,
     allow_http: bool,
@@ -1547,6 +1697,13 @@ fn render_clients_index(
     let mut exports = String::new();
     for (name, contract_id) in clients {
         let pascal = to_pascal_case(name);
+        let Some(contract_id) = contract_id else {
+            let _ = writeln!(
+                imports,
+                "export {{ Client as {pascal} }} from \"./{name}/dist/index.js\""
+            );
+            continue;
+        };
         let camel = to_camel_case(name);
         // Writing to String is infallible.
         let _ = writeln!(
@@ -1783,7 +1940,7 @@ mod tests {
 
     #[test]
     fn clients_index_imports_bindings_relatively() {
-        let clients = [("guess_the_number".to_string(), "CABC".to_string())];
+        let clients = [("guess_the_number".to_string(), Some("CABC".to_string()))];
         let index =
             render_clients_index(&clients, passphrase::TESTNET, "https://rpc.example", false);
         assert!(index.contains(
@@ -1792,6 +1949,18 @@ mod tests {
         assert!(index.contains("export const guessTheNumber = new GuessTheNumber({"));
         assert!(index.contains("contractId: \"CABC\""));
         assert!(!index.contains("@stellar-scaffold/app-lib"));
+    }
+
+    #[test]
+    fn types_only_clients_export_their_class() {
+        let clients = [("hello".to_string(), None)];
+        let index =
+            render_clients_index(&clients, passphrase::TESTNET, "https://rpc.example", false);
+        assert!(
+            index.contains("export { Client as Hello } from \"./hello/dist/index.js\""),
+            "{index}"
+        );
+        assert!(!index.contains("export const hello"), "{index}");
     }
 
     #[test]

@@ -100,7 +100,7 @@ Rules that trip agents up:
 
 - **The app only depends on a contract on the networks it lists.** Building any other network skips it, and its client is not exported, so imports of it fail to typecheck.
 - **`workspace` on a shared network is an error** (`deploy-not-allowed`). That's deliberate: override the network with `type: contract` pointing at a deployment you made out of band.
-- **`build` supports only `type: workspace`, `type: contract`** (a deployed `C…` address) **and `type: registry`** (a Registry name) today, plus `from-network` with `contract`, `registry` or `wasm-hash` to deploy a local copy of something on another network. `asset`, `wasm-file`, `wasm-registry`, `wasm-hash` without `from-network`, and `after-deploy-script` pass validation but fail at build time.
+- **`build` supports every `type:`.** `workspace` builds and deploys a crate; `contract` (a `C…` address), `registry` (a Registry name) and `asset` (`native` or `CODE:ISSUER`, for a token client) generate a client bound to an existing contract; `from-network` with `contract`, `registry` or `wasm-hash` deploys a local copy of something on another network. `wasm-file`, `wasm-hash` and `wasm-registry` are types-only: `index.ts` exports the client class (`import { Escrow, options }`, then `new Escrow({ ...options, contractId })`) for contracts the app learns about at runtime. Only `after-deploy-script` passes validation but fails at build time.
 - **Keys are kebab-case.** Unknown keys are errors, with a "did you mean" hint.
 - **`args` values are typed YAML, not shell.** Use `${account.<name>}` for addresses, `${env.VAR}` for secrets. `$(…)` is literal text.
 

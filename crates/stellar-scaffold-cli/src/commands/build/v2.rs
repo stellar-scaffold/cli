@@ -8,7 +8,8 @@ use indexmap::IndexMap;
 use stellar_cli::print::Print;
 
 use super::env_toml::{
-    self, Account, Endpoint, Environment, ExtensionEntry, FromNetwork, ResolvedDeploy, WasmRef,
+    self, Account, Endpoint, Environment, ExtensionEntry, FromNetwork, ResolvedDeploy, TypesOnly,
+    WasmRef,
 };
 use super::registry;
 use crate::config::{self, cli_args, interpolate, resolve, source::SourceType};
@@ -26,6 +27,13 @@ pub enum Error {
 
 /// Finds the contract address a Registry name points to on a network.
 pub type RegistryLookup = dyn Fn(&str, &registry::Network) -> Result<String, String>;
+
+/// Stellar Registry lookups: a deployed contract's address by name, and a
+/// published Wasm's hash by `name[@version]`.
+pub struct Registry<'a> {
+    pub contract_id: &'a RegistryLookup,
+    pub wasm_hash: &'a RegistryLookup,
+}
 
 /// Set by stellar-cli to `use` when it filled [`config::NETWORK_ENV`] from
 /// its `stellar network use` default before running this plugin.
@@ -81,7 +89,10 @@ pub fn plan(
         &config,
         network_name,
         &|name| std::env::var(name).ok(),
-        &registry::fetch_contract_id,
+        &Registry {
+            contract_id: &registry::fetch_contract_id,
+            wasm_hash: &registry::fetch_wasm_hash,
+        },
     )
 }
 
@@ -103,7 +114,7 @@ fn translate(
     config: &config::Config,
     network_name: &str,
     env: &dyn Fn(&str) -> Option<String>,
-    registry: &RegistryLookup,
+    registry: &Registry,
 ) -> Result<Environment, Error> {
     let mut resolver = resolve::Resolver::new(config);
     let (net, endpoint) = resolve_network(&mut resolver, network_name, env)?;
@@ -126,7 +137,7 @@ fn translate(
         };
         contracts.insert(
             name.into(),
-            pipeline_entry(&c, &args_ctx, &endpoint, from, registry)?,
+            pipeline_entry(&c, &args_ctx, &endpoint, net.allow_deploy(), from, registry)?,
         );
     }
 
@@ -229,13 +240,15 @@ pub fn extension_entries(config: &config::Config) -> Vec<ExtensionEntry> {
 /// A resolved contract as a pipeline entry: `workspace` sources deploy their
 /// crate, and `from-network` ones a copy of the Wasm found on `from`.
 /// `contract` sources reuse the pinned-`id` path, as do `registry` sources
-/// once the Registry finds their address on `net`.
+/// once the Registry finds their address on `net`, and `asset` sources bound
+/// to their Stellar Asset Contract, deployed if missing where `allow_deploy`.
 fn pipeline_entry(
     c: &resolve::Contract,
     ctx: &interpolate::Context,
     net: &Endpoint,
+    allow_deploy: bool,
     from: Option<Endpoint>,
-    registry: &RegistryLookup,
+    registry: &Registry,
 ) -> Result<env_toml::Contract, Error> {
     let unsupported = |feature: String| Error::Unsupported {
         name: c.name.clone(),
@@ -244,7 +257,12 @@ fn pipeline_entry(
     if c.after_deploy_script.is_some() {
         return Err(unsupported("`after-deploy-script`".to_string()));
     }
-    let lookup = |on: &Endpoint| registry(&c.source, &on.into()).map_err(Error::Resolve);
+    let lookup =
+        |on: &Endpoint| (registry.contract_id)(&c.source, &on.into()).map_err(Error::Resolve);
+    let types_only = |source| ResolvedDeploy {
+        types_only: Some(source),
+        ..ResolvedDeploy::default()
+    };
     let deploy = |crate_name, from_network| -> Result<ResolvedDeploy, Error> {
         Ok(ResolvedDeploy {
             crate_name,
@@ -252,6 +270,8 @@ fn pipeline_entry(
             constructor_args: cli_args::constructor_args(&c.args, ctx).map_err(Error::Resolve)?,
             after_deploy: c.after_deploy.clone(),
             from_network,
+            deploy_asset: None,
+            types_only: None,
         })
     };
     let mut entry = env_toml::Contract {
@@ -292,9 +312,40 @@ fn pipeline_entry(
             entry.id = Some(lookup(net)?);
             entry.resolved = Some(ResolvedDeploy::default());
         }
-        other => return Err(unsupported(format!("`type: {}`", other.as_str()))),
+        SourceType::Asset => {
+            entry.id = Some(asset_contract_id(&c.source, &net.passphrase)?);
+            entry.resolved = Some(ResolvedDeploy {
+                deploy_asset: allow_deploy.then(|| c.source.clone()),
+                ..ResolvedDeploy::default()
+            });
+        }
+        SourceType::WasmFile => {
+            entry.resolved = Some(types_only(TypesOnly::File(c.source.clone())));
+        }
+        SourceType::WasmHash => {
+            entry.resolved = Some(types_only(TypesOnly::Hash(c.source.clone())));
+        }
+        SourceType::WasmRegistry => {
+            let hash = (registry.wasm_hash)(&c.source, &net.into()).map_err(Error::Resolve)?;
+            entry.resolved = Some(types_only(TypesOnly::Hash(hash)));
+        }
     }
     Ok(entry)
+}
+
+/// The address of `asset`'s Stellar Asset Contract on the network with
+/// `passphrase`. Derived offline: it depends only on the two.
+fn asset_contract_id(asset: &str, passphrase: &str) -> Result<String, Error> {
+    let invalid = |e: &dyn std::fmt::Display| Error::Resolve(format!("`{asset}`: {e}"));
+    let asset: stellar_cli::tx::builder::Asset = asset.parse().map_err(|e| invalid(&e))?;
+    // Issuers are `G…` keys (checked by `config check`), so nothing is looked up.
+    let asset = asset
+        .resolve(&stellar_cli::config::locator::Args::default())
+        .map_err(|e| invalid(&e))?;
+    Ok(format!(
+        "{}",
+        stellar_cli::utils::contract_id_hash_from_asset(&asset, passphrase)
+    ))
 }
 
 #[cfg(test)]
@@ -304,19 +355,80 @@ mod tests {
     const CONTRACT: &str = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
     fn translate_yaml(yaml: &str, network: &str) -> Result<Environment, Error> {
-        translate_with_registry(yaml, network, &|name, _| {
-            Err(format!("unexpected Registry lookup of `{name}`"))
-        })
+        translate_with_registry(yaml, network, &|name, _| unexpected(name))
+    }
+
+    fn unexpected(what: &str) -> Result<String, String> {
+        Err(format!("unexpected Registry lookup of `{what}`"))
     }
 
     fn translate_with_registry(
         yaml: &str,
         network: &str,
-        registry: &RegistryLookup,
+        contract_id: &RegistryLookup,
+    ) -> Result<Environment, Error> {
+        let registry = Registry {
+            contract_id,
+            wasm_hash: &|name, _| unexpected(name),
+        };
+        translate_with(yaml, network, &registry)
+    }
+
+    fn translate_with(
+        yaml: &str,
+        network: &str,
+        registry: &Registry,
     ) -> Result<Environment, Error> {
         let config = config::schema::parse(yaml).unwrap();
         let env = |name: &str| (name == "TOKEN").then(|| "t".to_string());
         translate(&config, network, &env, registry)
+    }
+
+    /// The types-only source of contract `c`, which has no contract ID.
+    fn types_only_of(env: Environment) -> TypesOnly {
+        let c = env.contracts.unwrap().shift_remove("c").unwrap();
+        assert!(c.id.is_none(), "a types-only client has no contract ID");
+        c.types_only().cloned().expect("a types-only source")
+    }
+
+    fn types_only_yaml(entry: &str) -> String {
+        format!(
+            "version: 2\nnetworks:\n  testnet: {{}}\ncontracts:\n  c:\n{entry}    networks: {{ testnet: }}\n"
+        )
+    }
+
+    #[test]
+    fn wasm_file_is_a_types_only_client() {
+        let yaml = types_only_yaml("    type: wasm-file\n    source: wasm/hello.wasm\n");
+        let source = types_only_of(translate_yaml(&yaml, "testnet").unwrap());
+        assert_eq!(source, TypesOnly::File("wasm/hello.wasm".into()));
+    }
+
+    #[test]
+    fn wasm_hash_is_a_types_only_client() {
+        let hash = "ab".repeat(32);
+        let yaml = types_only_yaml(&format!("    type: wasm-hash\n    source: {hash}\n"));
+        let source = types_only_of(translate_yaml(&yaml, "testnet").unwrap());
+        assert_eq!(source, TypesOnly::Hash(hash));
+    }
+
+    #[test]
+    fn wasm_registry_looks_up_the_published_hash() {
+        let yaml = types_only_yaml("    type: wasm-registry\n    source: oz/token@0.8.0\n");
+        let hash = "cd".repeat(32);
+        let registry = Registry {
+            contract_id: &|name, _| unexpected(name),
+            wasm_hash: &|name, net| {
+                assert_eq!(name, "oz/token@0.8.0");
+                assert_eq!(
+                    net.passphrase,
+                    stellar_cli::config::network::passphrase::TESTNET
+                );
+                Ok("cd".repeat(32))
+            },
+        };
+        let source = types_only_of(translate_with(&yaml, "testnet", &registry).unwrap());
+        assert_eq!(source, TypesOnly::Hash(hash));
     }
 
     /// `local` deploys a copy of something on `testnet`, given `entry`.
@@ -374,6 +486,30 @@ mod tests {
         let yaml = from_testnet_yaml(&format!("    type: wasm-hash\n    source: {hash}\n"));
         let from = from_network_of(translate_yaml(&yaml, "local").unwrap());
         assert_eq!(from.wasm, WasmRef::Hash(hash));
+    }
+
+    #[test]
+    fn asset_binds_its_stellar_asset_contract() {
+        let yaml = "version: 2\nnetworks:\n  testnet: {}\ncontracts:\n  usdc:\n    type: asset\n    source: USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5\n    networks: { testnet: }\n";
+        let usdc = translate_yaml(yaml, "testnet").unwrap().contracts.unwrap()["usdc"].clone();
+        // `stellar contract id asset --asset USDC:GBBD…LFLA5` on testnet
+        assert_eq!(
+            usdc.id.as_deref(),
+            Some("CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA")
+        );
+        // Deploys are off on testnet, so the asset contract must already exist.
+        assert!(usdc.deploy_asset().is_none());
+    }
+
+    #[test]
+    fn asset_contract_is_deployed_where_deploys_are_allowed() {
+        let yaml = "version: 2\nnetworks:\n  local: { accounts: [me] }\ncontracts:\n  xlm:\n    type: asset\n    source: native\n    networks: { local: }\n";
+        let xlm = translate_yaml(yaml, "local").unwrap().contracts.unwrap()["xlm"].clone();
+        assert_eq!(
+            xlm.id.as_deref(),
+            Some("CDMLFMKMMD7MWZP3FKUBZPVHTUEDLSX4BYGYKH4GCESXYHS3IHQ4EIG4")
+        );
+        assert_eq!(xlm.deploy_asset(), Some("native"));
     }
 
     #[test]
@@ -546,7 +682,7 @@ contracts:
 
     #[test]
     fn unsupported_sources_are_errors() {
-        let yaml = "version: 2\nnetworks:\n  local: {}\ncontracts:\n  r:\n    type: wasm-hash\n    source: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    networks: { local: }\n";
+        let yaml = "version: 2\nnetworks:\n  local: { accounts: [me] }\ncontracts:\n  r:\n    type: workspace\n    source: thing\n    after-deploy-script: ./setup.sh\n    networks: { local: }\n";
         assert!(matches!(
             translate_yaml(yaml, "local"),
             Err(Error::Unsupported { .. })

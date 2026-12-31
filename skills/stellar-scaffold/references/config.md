@@ -109,10 +109,10 @@ Keys at the contract's top level are defaults for every listed network. Per-netw
 | `workspace` | Crate package name in `contracts-dir` (`-` and `_` are interchangeable) | Builds, deploys, generates client |
 | `contract` | Deployed address, `C…` | Generates a client bound to it |
 | `registry` | `[namespace/]name`, no version (needs `stellar-registry-cli`) | Looks up the address, generates a client bound to it |
-| `asset` | `CODE:ISSUER` or `native` | Not yet |
-| `wasm-file` | Path to a `.wasm` (types-only client) | Not yet |
-| `wasm-hash` | 64 hex chars (types-only client) | Only with `from-network` (deploys a copy) |
-| `wasm-registry` | `[namespace/]name@version` (types-only client) | Not yet |
+| `asset` | `CODE:ISSUER` or `native` | Generates a client bound to the asset's Stellar Asset Contract; deploys it first if missing where deploys are allowed (`local`) |
+| `wasm-file` | Path to a `.wasm` (types-only client) | Generates a client; `index.ts` exports its class (`export { Client as Name }`) for the app to bind to an address |
+| `wasm-hash` | 64 hex chars (types-only client) | Same as `wasm-file`; with `from-network`, deploys a copy instead |
+| `wasm-registry` | `[namespace/]name@version` (types-only client; needs `stellar-registry-cli`) | Same as `wasm-file` |
 
 Unpinned `wasm-registry` sources (no `@version`) are a warning. `registry` names deployments, which aren't versioned, so `@version` there is an error. A Registry source on a network without a Registry (anything but testnet and mainnet, unless `STELLAR_REGISTRY_CONTRACT_ID` is set) is a `no-registry` error: override that network. A `workspace` contract on a network with `allow-deploy: false` is an error: allow deploys there, or override that network with `type: contract`.
 

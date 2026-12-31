@@ -170,16 +170,28 @@ Keys directly under a contract are defaults for every network it lists. Entries 
 | `workspace` | A crate's package name in `contracts-dir` | Builds, deploys and generates a client |
 | `contract` | A deployed contract address (`C…`) | Generates a client bound to that address |
 | `registry` | `[namespace/]name` of a contract deployed through the Stellar Registry | Looks up the address and generates a client bound to it |
-| `asset` | `CODE:ISSUER`, or `native` | Generates a client for the asset's Stellar Asset Contract |
+| `asset` | `CODE:ISSUER`, or `native` | Generates a client for the asset's Stellar Asset Contract, deploying that contract first if it's missing and the network allows deploys |
 | `wasm-file` | Path to a local `.wasm` file | Generates a types-only client, with no contract ID |
 | `wasm-hash` | A 64-character hex Wasm hash installed on the network | Generates a types-only client |
 | `wasm-registry` | `[namespace/]name@version` of a Wasm in the Stellar Registry | Generates a types-only client |
 
 :::caution
 
-`build` and `watch` currently support only `workspace`, `contract` and `registry`, plus `wasm-hash` with `from-network`. The other types pass `config check` but fail at build time with `uses type: <type>, which build does not support yet`. The same applies to `after-deploy-script`.
+`after-deploy-script` passes `config check` but fails at build time with `uses `after-deploy-script`, which build does not support yet`.
 
 :::
+
+### Types-only clients
+
+`wasm-file`, `wasm-hash` and `wasm-registry` sources have an interface but no address, for contracts your app learns about at runtime, such as ones it deploys itself. Scaffold generates their client package, and the clients `index.ts` exports its `Client` class under the contract's name in PascalCase. Bind it to an address yourself, with the network settings from `options`:
+
+```ts
+import { Escrow, options } from "@stellar-scaffold/app-lib/clients";
+
+const escrow = new Escrow({ ...options, contractId: "C..." });
+```
+
+The client is regenerated only when the Wasm changes.
 
 `wasm-registry` sources without an `@version` are accepted with a warning, because the Wasm they point at can change under you. `registry` sources take no version: the Registry versions Wasms, not deployed contracts, so `name@version` with `type: registry` is an error.
 

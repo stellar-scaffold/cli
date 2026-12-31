@@ -354,3 +354,140 @@ contracts:
         assert_eq!(contract_id(&index), copy);
     });
 }
+
+/// An `asset` source gets a client bound to its Stellar Asset Contract,
+/// which is deployed first where the network allows deploys.
+#[test]
+fn asset_source_deploys_and_binds_its_contract() {
+    TestEnv::from("soroban-init-boilerplate", |env| {
+        env.modify_file(
+            "scaffold.yml",
+            &scaffold_yml(
+                "me",
+                "  xlm:
+    type: asset
+    source: native
+    networks: { test: }
+",
+            ),
+        );
+        let output = build(env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let index = index_ts(env);
+        assert!(index.contains("export const xlm = "), "{index}");
+        // `stellar contract id asset --asset native` on the standalone network
+        assert!(
+            index.contains("CDMLFMKMMD7MWZP3FKUBZPVHTUEDLSX4BYGYKH4GCESXYHS3IHQ4EIG4"),
+            "{index}"
+        );
+
+        let output = build(env);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            !stderr.contains("Deployed the Stellar Asset Contract"),
+            "{stderr}"
+        );
+    });
+}
+
+/// `wasm-file`, `wasm-hash` and `wasm-registry` sources each get a
+/// types-only client: a Binding package whose class `index.ts` exports for
+/// the app to bind to an address itself.
+#[cfg(unix)]
+#[test]
+fn types_only_sources_export_their_client_class() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    TestEnv::from("soroban-init-boilerplate", |env| {
+        env.modify_file(
+            "scaffold.yml",
+            &scaffold_yml(
+                "me",
+                "  hello:
+    type: workspace
+    source: soroban-hello-world-contract
+    networks: { test: }
+",
+            ),
+        );
+        let output = build(env);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // Deploying `hello` installed this Wasm on the test network.
+        let wasm = walkdir::WalkDir::new(env.cwd.join("target"))
+            .into_iter()
+            .filter_map(Result::ok)
+            .find(|e| e.file_name() == "soroban_hello_world_contract.wasm")
+            .expect("hello's built Wasm")
+            .into_path();
+        let hash = hex::encode(Sha256::digest(std::fs::read(&wasm).unwrap()));
+
+        let app = env.temp_dir.path().join("types-only");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::copy(&wasm, app.join("hello.wasm")).unwrap();
+        let bin = env.temp_dir.path().join("fake-bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = bin.join("stellar-registry");
+        std::fs::write(&script, format!("#!/bin/sh\necho {hash}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            app.join("scaffold.yml"),
+            scaffold_yml(
+                "",
+                &format!(
+                    "  from_file:\n    type: wasm-file\n    source: hello.wasm\n    networks: {{ test: }}\n  \
+                     from_hash:\n    type: wasm-hash\n    source: {hash}\n    networks: {{ test: }}\n  \
+                     from_registry:\n    type: wasm-registry\n    source: hello@0.0.1\n    networks: {{ test: }}\n"
+                ),
+            ),
+        )
+        .unwrap();
+        let build_app = || {
+            env.stellar_scaffold_custom_dir("build", &["--network", "test"], &app)
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), TestEnv::stellar_path()),
+                )
+                // Any address: the standalone network has no verified Registry.
+                .env(
+                    "STELLAR_REGISTRY_CONTRACT_ID",
+                    "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+                )
+                .output()
+                .expect("Failed to execute command")
+        };
+
+        let output = build_app();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let index = std::fs::read_to_string(app.join("app-lib/clients/index.ts")).unwrap();
+        for (name, class) in [
+            ("from_file", "FromFile"),
+            ("from_hash", "FromHash"),
+            ("from_registry", "FromRegistry"),
+        ] {
+            assert!(
+                index.contains(&format!(
+                    "export {{ Client as {class} }} from \"./{name}/dist/index.js\""
+                )),
+                "{index}"
+            );
+            assert!(
+                app.join(format!("app-lib/clients/{name}/dist/index.js"))
+                    .exists()
+            );
+        }
+        assert!(!index.contains("contractId"), "{index}");
+
+        let output = build_app();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.matches("is up to date").count(), 3, "{stderr}");
+    });
+}

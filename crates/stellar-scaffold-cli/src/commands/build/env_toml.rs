@@ -220,6 +220,21 @@ pub struct ResolvedDeploy {
     /// Where the deployed Wasm is fetched from, for `from-network` contracts.
     /// `None` for workspace contracts, which build theirs.
     pub from_network: Option<FromNetwork>,
+    /// An `asset` source (`CODE:ISSUER` or `native`) whose Stellar Asset
+    /// Contract is deployed if missing. Only set where deploys are allowed.
+    pub deploy_asset: Option<String>,
+    /// The Wasm a types-only client is generated from: no contract ID, no
+    /// deploy.
+    pub types_only: Option<TypesOnly>,
+}
+
+/// Where a types-only client's Wasm comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypesOnly {
+    /// A `.wasm` path, relative to the project root.
+    File(String),
+    /// A Wasm installed on the network being built, by its hex hash.
+    Hash(String),
 }
 
 /// A network to read from, with its settings resolved.
@@ -258,6 +273,17 @@ impl Contract {
     /// contracts with a `signer`. `None` means the default account.
     pub fn signer(&self) -> Option<&str> {
         self.resolved.as_ref()?.signer.as_deref()
+    }
+
+    /// The asset whose contract is deployed if missing, for `asset` sources
+    /// on networks that allow deploys.
+    pub fn deploy_asset(&self) -> Option<&str> {
+        self.resolved.as_ref()?.deploy_asset.as_deref()
+    }
+
+    /// The Wasm a types-only client is generated from.
+    pub fn types_only(&self) -> Option<&TypesOnly> {
+        self.resolved.as_ref()?.types_only.as_ref()
     }
 
     /// Where the Wasm is copied from, for `from-network` contracts.
